@@ -1,0 +1,147 @@
+const std = @import("std");
+const ctrl = @import("controls.zig");
+pub const Pcm = [2]i16;
+pub const Frames = []align(1) const Pcm;
+pub const factory = blk: {
+    var data: [21]Frames = undefined;
+    for (0..21) |i| {
+        const bytes = @embedFile(std.fmt.comptimePrint("assets/{d}.pcm", .{i}));
+        data[i] = @ptrCast(bytes[0..bytes.len]);
+    }
+    break :blk data;
+};
+pub const names = [_][]const u8{ "Kick", "Snare", "Clap", "Rim", "Closed hat", "Open hat", "Maracas", "Cymbal", "Low tom", "Mid tom", "Hi tom", "Cowbell", "Low conga", "Hi conga", "Claves", "Cloud" };
+pub const scales = [_][]const u8{
+    &.{ 0, 1, 3, 5, 7, 8, 10 }, &.{ 0, 1, 3, 5, 6, 8, 10 }, &.{ 0, 2, 3, 5, 7, 8, 11 }, &.{ 0, 1, 4, 5, 7, 8, 10 }, &.{ 0, 1, 4, 5, 7, 8, 11 },
+    &.{ 0, 2, 3, 7, 8 },        &.{ 0, 1, 5, 6, 10 },       &.{ 0, 1, 5, 7, 10 },       &.{ 0, 2, 3, 5, 7, 8, 10 }, &.{ 0, 2, 3, 5, 7, 9, 10 },
+    &.{ 0, 2, 4, 6, 7, 9, 11 },
+};
+pub fn midi(scale: usize, root: usize, deg: usize) usize {
+    const s = scales[scale];
+    return 36 + root + s[deg % s.len] + 12 * (deg / s.len);
+}
+pub fn chord(n: usize, r: usize, extra: bool) u32 {
+    const step: usize = if (n == 7) 2 else 1;
+    var mask: u32 = 0;
+    for (0..@as(usize, if (extra) 4 else 3)) |i| mask |= @as(u32, 1) << @intCast(n + r % n + step * i);
+    return mask;
+}
+// All disk fields have fixed widths. Audio is 44.1 kHz signed stereo PCM.
+pub const Pad = extern struct {
+    sound: u8, // 0..14 kit, 15 cloud, 16 user sample, 17 choked slice
+    level: u8,
+    pitch: i8 = 0,
+    decay: u8 = 100,
+    pan: i8 = 0,
+    send: u8,
+    mute: u8 = 0,
+    steps: [16]u8 = @splat(0),
+    rat: [16]u8 = @splat(1),
+    pub fn init(i: usize) Pad {
+        const levels = [_]u8{ 95, 75, 70, 60, 45, 42, 40, 38, 80, 78, 75, 50, 70, 68, 55, 90 };
+        const sends = [_]u8{ 0, 12, 18, 10, 5, 8, 8, 30, 15, 15, 15, 12, 15, 15, 20, 0 };
+        return .{ .sound = @intCast(i), .level = levels[i], .send = sends[i], .decay = if (i == 15) 50 else 100 };
+    }
+};
+pub const Pattern = extern struct {
+    keys: u32 = chord(7, 0, true),
+    prog: [8]u32 = blk: {
+        var a: [8]u32 = undefined;
+        for ([_]usize{ 0, 0, 5, 5, 3, 3, 4, 4 }, 0..) |r, i| a[i] = chord(7, r, i % 2 == 0);
+        break :blk a;
+    },
+    pads: [16]Pad = blk: {
+        var p: [16]Pad = undefined;
+        for (&p, 0..) |*pad, i| pad.* = Pad.init(i);
+        p[0].steps[0] = 2;
+        p[0].steps[10] = 1;
+        p[1].steps[4] = 1;
+        p[1].steps[12] = 1;
+        for (0..7) |i| p[4].steps[i * 2] = if (i % 2 == 0) 2 else 1;
+        p[5].steps[14] = 1;
+        p[15].steps[6] = 1;
+        break :blk p;
+    },
+    bars: u8 = 255,
+    gate: [16]u8 = .{ 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0 },
+    repeat: [16]u8 = @splat(0),
+    cv: [8]i8 = .{ 60, -20, 90, -70, 30, 0, -50, 80 },
+    routes: [10]u8 = @splat(0),
+    amount: [10]i8 = .{ 50, 50, 50, 50, 50, 50, 35, 50, 50, 50 },
+    reserved: [3]u8 = @splat(0),
+    pub fn valid(p: *const Pattern) bool {
+        if (p.bars == 0) return false;
+        for (p.pads) |pad| {
+            if (pad.sound > 17 or pad.level > 150 or @abs(pad.pitch) > 24 or pad.decay < 5 or pad.decay > 100 or @abs(pad.pan) > 100 or pad.send > 100 or pad.mute > 1) return false;
+            for (pad.steps, pad.rat) |v, r| if (v > 2 or r < 1 or r > 4) return false;
+        }
+        for (p.gate, p.repeat) |g, r| if (g > 1 or r > 1) return false;
+        for (p.cv) |v| if (@abs(v) > 100) return false;
+        for (p.amount) |v| if (@abs(v) > 100) return false;
+        return true;
+    }
+};
+pub const Patch = extern struct {
+    values: ctrl.Values = ctrl.defaults,
+    pattern: Pattern = .{},
+    pub fn valid(s: *const Patch) bool {
+        for (s.values, ctrl.specs) |v, spec| if (v < spec.min or v > spec.max) return false;
+        return s.pattern.valid();
+    }
+};
+pub const Bank = extern struct { patch: Patch = .{}, slots: [8]Patch = @splat(.{}), used: u32 = 0 };
+pub const alloc = std.heap.page_allocator;
+pub const Sample = struct {
+    refs: usize = 1,
+    pcm: []Pcm,
+    name: [32]u8 = @splat(0),
+    pub fn create(n: usize) !*Sample {
+        const s = try alloc.create(Sample);
+        errdefer alloc.destroy(s);
+        s.* = .{ .pcm = try alloc.alloc(Pcm, n) };
+        return s;
+    }
+    pub fn release(s: *Sample) void {
+        s.refs -= 1;
+        if (s.refs == 0) {
+            alloc.free(s.pcm);
+            alloc.destroy(s);
+        }
+    }
+};
+pub const Snapshot = struct {
+    pattern: Pattern = .{},
+    samples: [17]?*Sample = @splat(null),
+    pub fn replace(s: *Snapshot, i: usize, new: ?*Sample) void {
+        if (s.samples[i]) |old| old.release();
+        s.samples[i] = new;
+    }
+    pub fn clear(s: *Snapshot) void {
+        for (0..17) |i| s.replace(i, null);
+    }
+    pub fn texture(s: *const Snapshot, i: usize) Frames {
+        if (i < 6) return factory[i];
+        return if (s.samples[16]) |sample| sample.pcm else &.{};
+    }
+};
+// Producer and consumer each own one slot. Only the main thread changes
+// reference counts, and can reclaim an old slot only after the block ends.
+pub const Exchange = struct {
+    slots: [3]Snapshot = @splat(.{}),
+    front: u8 = 0,
+    back: u8 = 1,
+    middle: std.atomic.Value(u8) = .init(2),
+    pub fn publish(x: *Exchange, s: *const Snapshot) void {
+        const slot = &x.slots[x.back];
+        slot.clear();
+        slot.* = s.*;
+        for (slot.samples) |sample| if (sample) |b| {
+            b.refs += 1;
+        };
+        x.back = x.middle.swap(x.back | 4, .acq_rel) & 3;
+    }
+    pub fn take(x: *Exchange) *const Snapshot {
+        if (x.middle.load(.acquire) & 4 != 0) x.front = x.middle.swap(x.front, .acq_rel) & 3;
+        return &x.slots[x.front];
+    }
+};
