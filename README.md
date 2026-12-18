@@ -43,13 +43,13 @@ The universal macOS build targets macOS 12 or later on Apple Silicon and Intel. 
 ### First sound
 
 1. Arm the track, leave **Cloud** and **Beats** off and play a MIDI chord. Try **Glass** for a bell-like attack or **Tape strings** for a sustained pad. Without a keyboard, click the waveform on the Cloud tab for a short burst.
-2. Turn on **Cloud** in the top bar and start the DAW transport. Release the keys. Grains continue playing on their own.
+2. Release the keys and turn on **Cloud** in the top bar. Grains play on their own, even while the DAW is stopped.
 3. Drag across the waveform to move the playback position. Drag upward to widen the area that grains come from. Turn on **Freeze** to hold the scan at one spot.
 4. Turn on **Beats** in the top bar to hear the factory rhythm. Turn it off again to hear the cloud alone. Chord changes, synced modulation and stretching keep time.
 
 ![Grain on macOS with the Classic waveform, note strip, playback switches and Cloud controls](docs/Grain.png)
 
-**Top-bar switches control playback. Tabs choose what to edit.** With **Host sync** on, the clock follows the DAW transport. Turn it off to run at the **Tempo** on Beats, initially 118 BPM. The host still needs to process audio. The line above the waveform names the current chord, bar, step and source.
+**Top-bar switches control playback. Tabs choose what to edit.** Clicking **Cloud** or **Beats** starts it at once. With **Host sync** on, both lock to the song when the DAW plays and stop when it stops. A dimmed button is on and waiting for playback. Click it to play without the DAW. Turn it off to run at the **Tempo** on Beats, initially 118 BPM. The host still needs to process audio. The line above the waveform names the current chord, bar, step and source.
 
 | To do this | Use |
 | --- | --- |
@@ -119,14 +119,14 @@ With the **Beats** tab focused, use these computer keys. The table mirrors the p
 
 Hold Shift to play an accent. **Rec** writes pad clicks and computer-key hits to the nearest step while the clock runs. To record an external MIDI performance, arm the instrument track and record in your DAW.
 
-These shortcuts work on every tab, except where the Beats tab uses the same key for a pad. Space always goes to the DAW.
+These shortcuts work on every tab, except where the Beats tab uses the same key for a pad. Plain letters on the other tabs and Space go to the DAW, so Ableton Live's computer MIDI keyboard can play Grain.
 
 | Key | Action |
 | --- | --- |
-| `P` / `Return` | Turn **Cloud** or **Beats** on and off |
-| Hold `T` | Repeat a slice of the mix |
-| `F` | Freeze the playhead |
-| `G` / `R` | New chord / Mutate |
+| `Shift+P` / `Return` | Start or stop **Cloud** / **Beats** |
+| Hold `Shift+T` | Repeat a slice of the mix |
+| `Shift+F` | Freeze the playhead |
+| `Shift+G` / `Shift+R` | New chord / Mutate |
 | `1`–`8` | Load a slot. With Shift, save to it |
 | Arrow keys | Adjust the last knob you clicked |
 
@@ -157,7 +157,7 @@ Clicking a note also plays it. A chord holds up to eight notes, and adding a nin
 
 On **FX**, choose a **Window** to shape each grain's edges and **Scatter to** to constrain pitch variations to the scale or chord. Use **Lowpass** and **Drive** to shape the cloud, then add **Reverb** and **Delay**. **Delay sync** offers straight, triplet (**T**) and dotted (**D**) divisions. Choose **Free** to use **Delay time**.
 
-Hold **T** or the **Hold repeat** button to capture and repeat a short piece of the mix. While the clock runs, the repeat starts on the next sixteenth note. Release it to resume playback. Use the **Stutter** lane on Beats to program repeats.
+Hold **Shift+T** or the **Hold repeat** button to capture and repeat a short piece of the mix. While the clock runs, the repeat starts on the next sixteenth note. Release it to resume playback. Use the **Stutter** lane on Beats to program repeats.
 
 ### Save and recall sounds
 
@@ -182,7 +182,7 @@ A code holds settings, patterns and chords. **It does not contain audio.** If th
 
 | Symptom | What to check |
 | --- | --- |
-| Grain is silent | Select a factory **Source**, check **Master** and **Bypass**, then play a MIDI note. For continuous playback, enable **Cloud** and start the transport. |
+| Grain is silent | Select a factory **Source**, check **Master** and **Bypass**, then play a MIDI note. If **Cloud** or **Beats** is dimmed, start the DAW or click the button. To play notes from the computer keyboard in Ableton Live, arm the track and turn on Live's computer MIDI keyboard with `M`. |
 | The pads play by hand but the pattern is silent | Enable top-bar **Beats**, turn off **Steps → Mute beats** and check the pad's **Mute** and **Beat level**. Mute beats stops programmed hits while live pads and existing tails can sound. |
 | The cloud ignores my progression | Release any held MIDI keys. After **Clean stretch setup**, switch **Pitch** on the Pitch tab from **Fixed** back to **Chord**. |
 | A slice still plays its old boundaries | Select the slice and pad, check **Protect**, then click **Slice to this pad** again. |

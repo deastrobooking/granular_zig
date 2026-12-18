@@ -34,10 +34,10 @@ static void scrollView(NSView *view, NSPoint local, int lines) {
     [view scrollWheel:event];
     CFRelease(raw);
 }
-static void typeKey(NSView *view, unsigned short code, NSString *text) {
+static void typeKey(NSView *view, unsigned short code, NSString *text, NSEventModifierFlags mods) {
     for (int up = 0; up < 2; ++up) {
         NSEvent *event = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint
-            modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:text
+            modifierFlags:mods timestamp:0 windowNumber:0 context:nil characters:text
             charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
         if (up) [view keyUp:event]; else [view keyDown:event];
     }
@@ -109,7 +109,9 @@ int main(int argc, const char **argv) {
             clickView(view,NSMakePoint(50,324)); // Cloud
             scrollView(view,NSMakePoint(206,416),5);
             assert(param(p,"Grain size")>size);
-            typeKey(view,35,@"p");
+            typeKey(view,35,@"p",0); // a note in the DAW
+            assert(param(p,"Cloud")==cloud);
+            typeKey(view,35,@"P",NSEventModifierFlagShift);
             assert(param(p,"Cloud")==1-cloud);
             clickView(view,NSMakePoint(667,324));
             clickView(view,NSMakePoint(1044,398)); // Paste code

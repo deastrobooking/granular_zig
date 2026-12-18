@@ -40,7 +40,7 @@ const hints = [_][]const u8{
     "click a chord to edit it with the note keys · click its dot to add or skip it · double-click = loop only that chord",
     "click a menu to choose · scroll to step through it · a synced LFO follows the clock",
     "click a jack to patch a source into that cloud input · the knob sets how far it moves, negative inverts",
-    "hold T or HOLD REPEAT to capture and repeat a slice of the mix",
+    "hold shift+T or HOLD REPEAT to capture and repeat a slice of the mix",
     "click a slice, then a pad · right-click the waveform to hear a slice · right-click a pad to protect it",
     "step locks change rhythm loop grains and cloud pad hits · right-click a step to clear its locks",
     "click a name to rename the slot · right-click a number above to clear it · undo restores overwritten slots",
@@ -380,10 +380,20 @@ fn button(e: *Editor, x: i32, y: i32, w: i32, h: i32, text: []const u8, lit: boo
     s.center(.small, x + @divTrunc(w, 2), y + @divTrunc(h, 2), tone, str, spacing);
     return e.hit(x, y, w, h);
 }
+/// Cloud or Beats is on, but Host sync holds it until the DAW plays.
+fn waiting(p: *Instance) bool {
+    return val(p, .cloud) + val(p, .beats) != 0 and !p.status.running.load(.monotonic) and !p.solo.load(.monotonic);
+}
+/// Starting a part by hand always sounds, even when the DAW is stopped.
+fn launch(p: *Instance, id: Id) void {
+    if (val(p, id) == 0 or !waiting(p)) set(p, id, 1 - val(p, id));
+    // Store this after the value, because the audio thread drops it while both parts are off.
+    if (val(p, id) != 0) p.solo.store(true, .release);
+}
 fn toggle(e: *Editor, p: *Instance, id: Id, x: i32, y: i32, w: i32, color: u32) void {
     const v = val(p, id);
     e.screen.center(.small, x + @divTrunc(w, 2), y + 6, label, caption(id), 0);
-    if (e.button(x + 5, y + 22, w - 10, 28, if (v != 0) "on" else "off", v != 0, color)) set(p, id, if (e.right) ctrl.specs[@backingInt(id)].initial else 1 - v);
+    if (e.button(x + 5, y + 22, w - 10, 28, if (v != 0) "on" else "off", v != 0, color)) if (id == .beats and !e.right) launch(p, id) else set(p, id, if (e.right) ctrl.specs[@backingInt(id)].initial else 1 - v);
 }
 fn choice(e: *Editor, p: *Instance, id: Id, x: i32, y: i32, w: i32, color: u32) void {
     const s = &e.screen;
@@ -579,7 +589,9 @@ fn play(e: *Editor, p: *Instance, i: usize, velocity: f32) void {
     fire(p, i, velocity);
 }
 pub fn key(e: *Editor, p: *Instance, k: u16, down: bool) bool {
+    // DAWs play notes from the plain letters, so letter shortcuts need Shift.
     if (k == 17) {
+        if (down and !e.shift or !down and !p.hold.load(.monotonic)) return false;
         p.hold.store(down, .release);
         return true;
     }
@@ -610,7 +622,7 @@ pub fn key(e: *Editor, p: *Instance, k: u16, down: bool) bool {
     }
     const slot = std.mem.findScalar(u16, &.{ 18, 19, 20, 21, 23, 22, 26, 28 }, k);
     // Space stays with the host, where it starts the transport.
-    const known = slot != null or k == 36 or k == 35 or k == 3 or k == 5 or k == 15;
+    const known = slot != null or k == 36 or e.shift and (k == 35 or k == 3 or k == 5 or k == 15);
     if (!known or !down) return known;
     e.finish(p);
     p.history.begin(p);
@@ -618,8 +630,8 @@ pub fn key(e: *Editor, p: *Instance, k: u16, down: bool) bool {
     if (slot) |i| {
         if (e.shift) e.saveSlot(p, i) else e.loadSlot(p, i);
     } else switch (k) {
-        36 => set(p, .beats, 1 - val(p, .beats)),
-        35 => set(p, .cloud, 1 - val(p, .cloud)),
+        36 => launch(p, .beats),
+        35 => launch(p, .cloud),
         3 => set(p, .freeze, 1 - val(p, .freeze)),
         5 => e.newChord(p),
         else => e.mutate(p),
@@ -911,7 +923,7 @@ fn status(e: *Editor, p: *Instance) void {
     x = e.fact(@max(x, 296), "harmony", harmony);
     const now = p.status.step.load(.monotonic);
     var at: [16]u8 = undefined;
-    const where = if (now < 0) "stopped" else print(&at, "step {d}/16", .{now + 1});
+    const where = if (now < 0) @as([]const u8, if (waiting(p)) "waiting for play" else "stopped") else print(&at, "step {d}/16", .{now + 1});
     x = e.fact(@max(x, 542), "beats", print(&buf, "{d} bpm · {s}{s}", .{ p.status.tempo.load(.monotonic), if (now >= 0 and val(p, .beats) == 0) "clock only" else where, if (e.record) " · REC" else "" }));
     const len = fl(p.edit.texture(index(val(p, .source))).len) / 44100;
     var more: [40]u8 = undefined;
@@ -995,8 +1007,9 @@ fn topBar(e: *Editor, p: *Instance) void {
             .beats => if (on) "■ beats" else "▶ beats",
             else => "host sync",
         };
-        if (e.button(x, 9, w, 32, name, on, color)) set(p, id, 1 - val(p, id));
-        if (!on and id != .host) s.frame(x, 9, w, 32, color);
+        const held = on and id != .host and waiting(p);
+        if (e.button(x, 9, w, 32, name, on and !held, if (held) Screen.mix(well, color, 2, 3) else color)) if (id == .host) set(p, id, 1 - val(p, id)) else launch(p, id);
+        if ((!on or held) and id != .host) s.frame(x, 9, w, 32, if (held) Screen.mix(well, color, 1, 2) else color);
     }
     s.spaced(.small, 382, 19, dim, "MASTER", 2);
     const f = e.field(p, @backingInt(Id.master));
@@ -1056,7 +1069,7 @@ fn tabs(e: *Editor, p: *Instance) void {
     }
     if (e.button(976, 311, 128, 26, "hold repeat", p.hold.load(.monotonic), hot)) p.hold.store(true, .release);
 }
-fn footer(e: *Editor) void {
+fn footer(e: *Editor, p: *Instance) void {
     const s = &e.screen;
     s.rect(0, 751, Screen.width, 29, 0x0a090f);
     s.rect(0, 751, Screen.width, 1, line);
@@ -1067,7 +1080,7 @@ fn footer(e: *Editor) void {
         _ = e.button(980, 753, 124, 25, "cancel", false, hot);
         return;
     }
-    if (e.message.len != 0) s.text(.small, stage_x, 759, ink, e.message) else s.text(.small, stage_x, 759, faint, hints[e.tab]);
+    if (e.message.len != 0) s.text(.small, stage_x, 759, ink, e.message) else if (waiting(p)) s.text(.small, stage_x, 759, amber, "waiting for your DAW to play · click a dimmed button to start it now") else s.text(.small, stage_x, 759, faint, hints[e.tab]);
     const mode: []const u8 = if (e.full) "save mode · full sound" else "save mode · shared kit";
     s.text(.small, Screen.width - stage_x - Screen.measure(.small, mode, 0), 759, faint, mode);
 }
@@ -1128,7 +1141,7 @@ pub fn draw(e: *Editor, p: *Instance) void {
         7 => e.locks(p),
         else => e.bankPage(p),
     }
-    e.footer();
+    e.footer(p);
     e.popup(p);
 }
 

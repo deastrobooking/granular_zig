@@ -43,6 +43,8 @@ pub const Instance = struct {
     // MIDI note of a key tapped on the note strip.
     key: Atomic(u8) = .init(0),
     hold: Atomic(bool) = .init(false),
+    // Cloud or Beats was started by hand. They run on their own until the host plays.
+    solo: Atomic(bool) = .init(false),
     recall: Atomic(bool) = .init(false),
     pub fn clearSlot(self: *Instance, i: usize) void {
         const mask = ~(@as(u32, 1) << @intCast(i));
@@ -133,6 +135,18 @@ pub const Instance = struct {
             h.rescan(self.host, 1);
         }
     }
+    fn follow(self: *Instance, t: *const c.Transport) void {
+        const playing = t.flags & c.Transport.playing != 0;
+        var solo = self.solo.load(.acquire);
+        if (solo and (playing or self.get(@backingInt(controls.Id.cloud)) + self.get(@backingInt(controls.Id.beats)) == 0)) {
+            self.solo.store(false, .monotonic);
+            solo = false;
+        }
+        const tempo: f32 = if (t.flags & c.Transport.has_tempo != 0) @floatCast(t.tempo) else 0;
+        // A stopped host reports a fixed position, which would hold the clock still.
+        const beats = if (!solo and t.flags & c.Transport.has_beats != 0) @as(f64, @floatFromInt(t.beats)) / c.Transport.factor else null;
+        self.engine.transport(solo or playing, tempo, beats);
+    }
     fn apply(self: *Instance, h: *const c.Header) void {
         if (h.space != 0) return;
         const e = &self.engine;
@@ -149,7 +163,7 @@ pub const Instance = struct {
                 e.clock();
                 e.ticks = 0;
             },
-            9 => if (h.size >= @sizeOf(c.Transport)) syncEngine(e, @ptrCast(@alignCast(h))),
+            9 => if (h.size >= @sizeOf(c.Transport)) self.follow(@ptrCast(@alignCast(h))),
             10 => if (h.size >= @sizeOf(c.Midi)) {
                 const m: *const c.Midi = @ptrCast(@alignCast(h));
                 const d = m.data;
@@ -174,7 +188,7 @@ pub const Instance = struct {
             e.fx.engage(0);
         }
         e.begin(self.exchange.take(), self.snapshot());
-        if (transport) |t| syncEngine(e, t) else e.transport(true, 0, null);
+        if (transport) |t| self.follow(t) else e.transport(true, 0, null);
         if (frames > 0) {
             const pressed = self.pads.swap(0, .acq_rel);
             for (0..16) |i| if (pressed & (@as(u32, 1) << @intCast(i)) != 0) e.pad(i, @as(f32, @floatFromInt(self.velocity[i].load(.monotonic))) * 0.01, 0, &e.rng);
@@ -205,9 +219,6 @@ pub const Instance = struct {
         e.report(&self.status);
     }
 };
-fn syncEngine(e: *Engine, t: *const c.Transport) void {
-    e.transport(t.flags & c.Transport.playing != 0, if (t.flags & c.Transport.has_tempo != 0) @floatCast(t.tempo) else 0, if (t.flags & c.Transport.has_beats != 0) @as(f64, @floatFromInt(t.beats)) / c.Transport.factor else null);
-}
 pub fn instance(p: *const c.Plugin) *Instance {
     return @ptrCast(@alignCast(p.data));
 }

@@ -144,6 +144,7 @@ pub const Status = struct {
     // The clock is past the middle of the current step.
     late: std.atomic.Value(bool) = .init(false),
     repeating: std.atomic.Value(bool) = .init(false),
+    running: std.atomic.Value(bool) = .init(false),
 };
 /// One grain as the editor draws it, packed so that the audio thread publishes it in a single store.
 pub const Dot = packed struct(u64) {
@@ -693,6 +694,7 @@ pub fn report(e: *Engine, s: *Status) void {
     const every = e.val(.chord);
     s.chord.store(if (e.run and !e.on(.lock) and every != 0) @intFromFloat(@ceil(fl(idxRate(e.rate * 10) * power(every - 1) -| e.age) / e.rate)) else 0, .monotonic);
     s.late.store(e.seq and e.step > 0 and e.phase - @as(f64, @floatFromInt(e.step - 1)) > 0.5, .monotonic);
+    s.running.store(e.seq, .monotonic);
     s.repeating.store(e.fx.repeat != 0 and e.fx.record == 0, .monotonic);
     var n: usize = 0;
     for (e.voices[0..e.n]) |v| {

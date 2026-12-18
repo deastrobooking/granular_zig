@@ -622,6 +622,13 @@ test "shortcuts leave the space bar to the host" {
     defer s.close();
     try std.testing.expect(!s.ui.key(s.p, 49, true));
     try std.testing.expect(!s.ui.key(s.p, 124, true));
+    // Plain letters are notes in the DAW.
+    for ([_]u16{ 35, 3, 5, 15, 17, 0 }) |code| for ([_]bool{ true, false }) |down| try std.testing.expect(!s.ui.key(s.p, code, down));
+    s.ui.shift = true;
+    try std.testing.expect(s.ui.key(s.p, 17, true) and s.p.hold.load(.monotonic));
+    s.ui.shift = false;
+    try std.testing.expect(s.ui.key(s.p, 17, false) and !s.p.hold.load(.monotonic));
+    s.ui.shift = true;
     for ([_]u16{ 35, 36, 3 }, [_]ctrl.Id{ .cloud, .beats, .freeze }) |code, id| {
         try std.testing.expect(s.ui.key(s.p, code, true));
         try std.testing.expectEqual(1, s.get(id));
@@ -655,4 +662,50 @@ test "chords are named from their lowest note and stay inside the strip" {
 test {
     _ = @import("font.zig");
     _ = @import("screen.zig");
+}
+
+test "Cloud and Beats sound at once in a stopped host, then follow its transport" {
+    const None = struct {
+        fn size(_: *const c.Input) callconv(.c) u32 {
+            return 0;
+        }
+        fn get(_: *const c.Input, _: u32) callconv(.c) ?*const c.Header {
+            return null;
+        }
+    };
+    const input = c.Input{ .ctx = null, .size = None.size, .get = None.get };
+    const tempo = c.Transport.has_tempo | c.Transport.has_beats;
+    const stopped = c.Transport{ .flags = tempo, .tempo = 120, .beats = 4 * c.Transport.factor };
+    const moving = c.Transport{ .flags = tempo | c.Transport.playing, .tempo = 120, .beats = 32 * c.Transport.factor };
+    for ([_]i32{ 154, 242 }, [_]ctrl.Id{ .cloud, .beats }) |x, id| {
+        const s = try Session.open(0);
+        defer s.close();
+        const p = s.p;
+        const e = &p.engine;
+        try e.init(48000);
+        p.run(4800, &stopped, &input, .{});
+        try std.testing.expectEqual(0, e.peak);
+        s.ui.press(p, x, 25, false);
+        for (0..10) |_| p.run(4800, &stopped, &input, .{});
+        try std.testing.expect(e.peak > 0.01 and e.step >= 8);
+        // Playback takes over and lands on the song position.
+        p.run(480, &moving, &input, .{});
+        try std.testing.expect(e.phase >= 128 and e.phase < 129);
+        // Stopping the host stops the part, which stays on and waits.
+        p.run(480, &stopped, &input, .{});
+        try std.testing.expect(!p.status.running.load(.monotonic));
+        try std.testing.expectEqual(1, s.get(id));
+        s.ui.press(p, x, 25, false);
+        p.run(480, &stopped, &input, .{});
+        try std.testing.expectEqual(1, s.get(id));
+        try std.testing.expect(p.status.running.load(.monotonic));
+        s.ui.press(p, x, 25, false);
+        p.run(480, &stopped, &input, .{});
+        try std.testing.expectEqual(0, s.get(id));
+        try std.testing.expect(!p.status.running.load(.monotonic) and !p.solo.load(.monotonic));
+        // Automation alone never plays over a stopped host.
+        p.put(@backingInt(id), 1);
+        p.run(480, &stopped, &input, .{});
+        try std.testing.expect(!p.status.running.load(.monotonic));
+    }
 }
