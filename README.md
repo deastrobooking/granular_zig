@@ -1,54 +1,170 @@
 # Grain 0.2.0
 
-A stereo granular instrument in Zig for **CLAP and VST3**. Play it from MIDI, let a cloud drift through a recording, or cut the source into 16 pads and sequence them. Both formats run the same engine and support 32-bit and 64-bit host buffers.
+Grain is a **CLAP and VST3 granular instrument**. Turn one recording into a sustained chord and a 16-pad drum kit, then play them together or sequence each part independently.
 
-[Feature roadmap and product comparison](docs/feature-roadmap.md)
+[User guide](#user-guide) · [MIDI and keyboard](#midi-and-keyboard) · [Troubleshooting](#troubleshooting) · [Build and test](#build-and-test) · [Feature roadmap](docs/feature-roadmap.md)
 
-![Grain on macOS showing the Classic waveform and Cloud controls](docs/Grain.png)
+## Features
 
-## First sound
+- **Granular synthesis** — Play six factory recordings or import your own. Layer tiny fragments of sound called grains. Freeze the playhead or stretch a recording to fit the song.
+- **Sampler and sequencer** — Make 16 slices using equal divisions, transient detection or hand-edited markers. Add accents, repeated hits and swing to a 16-step pattern.
+- **Harmony and movement** — Choose from 11 scales, program up to eight chords and route two LFOs, an envelope, random values and an eight-step modulation lane to ten destinations.
+- **Performance and effects** — Override grain settings on individual steps. Shape the sound with a low-pass filter, drive, reverb, tempo-synced delay and beat repeat.
+- **Project recall** — Store eight named variations, embed recordings in the DAW project and undo up to 16 editor actions.
 
-1. Load **Grain** on an instrument track. Arm the track and play a chord. The source defaults to MIDI note 60. Try **Glass** for bell tones or **Tape strings** for a pad.
-2. For continuous sound, enable **Cloud** in the top bar and start the DAW transport. Enable **Beats** to add the sequencer. Turn off **Host sync** for the internal clock at 118 BPM. Your host must still be processing audio.
-3. Click the waveform to trigger a burst. Drag horizontally for position and vertically for spray. **Freeze** holds the scan while grains continue to play.
-4. Drop a recording onto the waveform or click **Load sound**. Check its length in the footer and click **Import**. Try **Clean stretch** and set **Fit to** to two bars. The clock runs with Beats off, so chords, synced LFOs, Fit, gate and CV keep moving without drums.
+## Coding stack
 
-The switches at the top control playback. The tabs below the waveform choose what to edit. Click a choice to advance, right-click to go back. Drag a parameter slider to edit it or right-click to restore its default.
+| Layer | Implementation |
+| --- | --- |
+| Language and build | **Zig 0.17.1** and the Zig build system. The repository includes the audio assets and plug-in interface declarations. There are no external Zig package dependencies. |
+| Plug-in formats | Native CLAP and VST3 adapters share one stereo engine. Both accept 32-bit and 64-bit host audio buffers and expose 74 instrument parameters. |
+| Audio engine | Zig DSP with a pool of 192 playback voices, interpolated sample playback, feedback reverb and a peak limiter. |
+| Editor and import | Zig draws the interface. On macOS, AppKit and Core Graphics display it, and AudioToolbox decodes files. Windows and Linux use the host's parameter editor. |
+| Project data | Immutable stereo PCM recordings, reference-counted on the main thread. A three-buffer exchange passes edits to the audio thread. |
+| Testing and tools | Zig tests for both formats, an Objective-C macOS test host and an optional Python demo using Pedalboard and NumPy. Chrome is only needed to regenerate factory sounds. |
 
-## Install
+## User guide
 
-Copy each complete bundle to the corresponding folder. Rescan plug-ins in your host. Ableton Live users should choose the VST3 bundle.
+[Install](#install) · [First sound](#first-sound) · [Cloud](#shape-the-cloud) · [Slices](#turn-one-recording-into-a-kit) · [Beats](#program-a-beat) · [Steps](#change-grains-on-individual-steps) · [Pitch](#play-a-chord-progression) · [Motion and Rack](#add-movement) · [FX](#mix-and-repeat) · [Bank](#save-and-recall-sounds)
+
+### Install
+
+Unpack the archive for your platform. Choose the format your DAW supports, copy the complete plug-in into a folder your DAW scans, then rescan and load **Grain** on an instrument track. Keep the contents of each bundle together.
 
 | Format | macOS per-user destination |
 | --- | --- |
-| Grain.vst3 | `~/Library/Audio/Plug-Ins/VST3/` |
-| Grain.clap | `~/Library/Audio/Plug-Ins/CLAP/` |
+| `Grain.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+| `Grain.clap` | `~/Library/Audio/Plug-Ins/CLAP/` |
 
-The universal archive targets macOS 12 or later on Apple Silicon and Intel. The bundles are ad hoc signed for development. The custom editor uses AppKit. Windows and Linux builds use the host editor. There are 74 instrument controls. VST3 also declares 32 hidden MIDI controller assignments for channel-specific All Notes Off and All Sounds Off. Some hosts count these in their parameter total. Detailed pattern editing and sample import require the macOS editor.
+The universal macOS build targets macOS 12 or later on Apple Silicon and Intel. It is ad hoc signed for development.
 
-## Turn one recording into a kit
+**The illustrated guide uses the macOS editor.** On Windows and Linux, use your DAW's parameter panel to choose factory sounds, adjust synthesis and effects, and control playback. File import, detailed pattern editing and the visual slot bank require the macOS editor.
 
-![Grain slice editor with adjustable cut markers](docs/Slices.png)
+### First sound
 
-1. Open **Slices**. Choose the source and set **Sample root** and **Fine cents**. **Detect** estimates the note and applies a tuning correction if the first few windows agree. For noisy or changing pitches, set tuning by ear. The musical key on Pitch stays independent.
-2. Choose **Equal** or **Transient**. Drag near a boundary to move it. **Zoom** centers on the selected slice and the arrows pan the view. Right-click a slice or click its number to audition it.
-3. Choose a pad, then click **To pad**. **Apply all** maps the 16 slices to matching pads. Right-click a pad number to protect it from chopping. Adjust **Fade ms** and **Reverse** for individual hits. Changing a marker leaves the assigned pads alone until you apply it.
-4. On **Beats**, click **Sequence** to play the slices in order. **Mute sequence** on Steps stops sequenced pad hits while allowing live pads and existing tails. Beat level controls the whole kit including sends and the cloud pad.
-5. **Undo** and **Redo** cover the last 16 editor actions, including sample replacement, kit edits, slot overwrites and complete slider drags. History stays in memory until the project is loaded again.
+1. Arm the track, leave **Cloud** and **Beats** off and play a MIDI chord. Try **Glass** for a bell-like attack or **Tape strings** for a sustained pad. Without a keyboard, click the waveform on the Cloud tab for a short burst.
+2. Turn on **Cloud** in the top bar and start the DAW transport. Release the keys. Grains continue playing on their own.
+3. Drag across the waveform to move the playback position. Drag upward to widen the area that grains come from. Turn on **Freeze** to hold the scan at one spot.
+4. Turn on **Beats** in the top bar to hear the factory rhythm. Turn it off again to hear the cloud alone. Chord changes, synced modulation and stretching keep time.
 
-## Playing and editing
+![Grain on macOS with the Classic waveform, playback switches and Cloud controls](docs/Grain.png)
 
-- **Cloud** offers six factory recordings and one imported recording. Size spans 10–500 ms and density spans 2–120 grains per second. **Rhythm loop** schedules grains on the beat grid with a repeatable seed. **Stretch** controls how fast the playhead moves independently of pitch. Negative speed scans backward.
-- **Beats** has 15 drum sounds and a cloud burst pad. Click a pad to audition and select it. Click a step to cycle through normal, accent and off. Right-click to set one to four repeats. **Record** writes pad clicks and keyboard hits to the current step. MIDI channel 10, notes 36–51, triggers pads directly. Other notes play the cloud. With Beats focused, use Z X C V, A S D F, Q W E R and 1 2 3 4 from bottom row to top.
-- **Grab** assigns the current region to one pad. **Chop 16** assigns equal slices to unprotected pads. **Chop zone** uses the spray region. **Sequence** sets a diagonal pattern so the slices play in order. **Swap** exchanges the selected pad and the next one clicked. **Restore** reloads one factory sound. **Kit reset** clears pad edits and steps.
-- **Pitch** offers eleven scales. Click the note strip to edit the cloud chord. With **Chord seq** enabled, choose one of eight bars to edit its chord. The smaller buttons select bars for playback. The blue underline shows sounding scale degrees. MIDI notes take priority over automatic pitch selection.
-- **Motion** gives each LFO a shape, free rate or beat division, target and depth. **Rack** adds a gate envelope, clocked random source, eight-step CV lane and a five-by-ten routing matrix. Click an intersection to connect or disconnect. The slider below each column controls the signed amount. Enable **Gate VCA** for rhythmic amplitude shaping.
-- **Steps** lets each of the 16 positions override grain position, size, pitch and direction for cloud pad hits and Rhythm loop grains. The four indicators below each step show active overrides. Click the corresponding label to toggle one, **Preview** to hear it, or right-click a step to clear all four. Pitch is in semitones relative to the tuned source.
-- **FX** offers smooth, linear and cosine windows. **Scatter to** can constrain pitch changes to a scale or chord. **Delay sync** selects straight, triplet (T) or dotted (D) divisions. Choose Free to use Delay time. The rest of the page controls the cloud filter and drive, stereo reverb, filtered delay and beat repeat. Hold **T** or **Repeat** to capture and loop the mix. Use the Stutter lane on Beats for programmed repeats.
-- **Bank** has eight named slots. **Full sound** stores the complete patch with all audio. **Shared kit** recalls the sequence and settings while keeping the current recording, tuning, slices and pad sounds. Click **Store** or use **Save** and a numbered slot. Click a name to type a new one, then press Return. Click a slot to recall it or right-click its number to clear it.
-- **Import** accepts files supported by Core Audio. Drop onto a Beats pad for a direct pad replacement. The confirmation shows the retained duration and flags trimming at 60 seconds for a cloud source or 15 seconds for a pad. Audio is converted to stereo 44.1 kHz 16-bit PCM. The DAW project embeds each referenced recording once, including recordings held by full slots.
+**Top-bar switches control playback. Tabs choose what to edit.** With **Host sync** on, the clock follows the DAW transport. Turn it off to run at the **Tempo** on Beats, initially 118 BPM. The host still needs to process audio.
 
-This build starts a new project format, `GRAIN002`. Projects created with the 0.1 prototype cannot be opened in this build.
+Click a choice to move forward and right-click to move back. Drag a slider to change its value. Right-click a host parameter slider to restore its default. On a Mac trackpad, Control-click works as a right-click.
+
+### Shape the cloud
+
+| To hear | Try on Cloud |
+| --- | --- |
+| Distinct grains | Lower **Density** and shorten **Grain size**. Density ranges from 2 to 120 grains per second and size from 10 to 500 ms. |
+| A continuous texture | Lengthen the grains, raise **Density** and soften their edges with **Fade in** and **Fade out**. |
+| A repeating two-bar recording | Click **Clean stretch**, set **Fit to** to **2 bars** and start playback with **Cloud** on. This sets **Pitch mode** to **Fixed**. |
+| Backward motion | Enable **Stretch**, choose **Speed** under **Fit to** and drag **Speed** below zero. **Reverse** separately controls the chance that each grain plays backward. |
+
+**Position** sets the starting area, **Spray** spreads grains around it and **Scan** moves that area when Stretch is off. **Mutate** in the footer changes several synthesis and effects controls together. Use **Undo** to compare the result with the previous sound.
+
+### Turn one recording into a kit
+
+You can follow these steps with a factory source. To use your own recording, drop a file onto the waveform or choose **Cloud → Load sound**. Check the retained duration and any trimming in the footer, then choose **Import** or **Cancel**.
+
+Grain accepts files that Core Audio can decode. It keeps up to 60 seconds for a cloud source or 15 seconds for a direct pad import, converted to 44.1 kHz, 16-bit stereo PCM.
+
+![Slices showing the waveform markers, selected slice, destination pads and tuning controls](docs/Slices.png)
+
+1. **Tune the recording.** On **Slices**, set **Sample root** to the note you recorded and adjust **Fine cents** by ear. The default is MIDI note 60. **Detect** estimates a steady pitch and leaves the tuning unchanged if the result is uncertain. The musical key lives on **Pitch**.
+2. **Choose cuts.** **Equal** divides the recording into 16 equal parts. **Transient** looks for a nearby attack around each division. Click a blue slice number or right-click the waveform to audition a slice.
+3. **Refine a cut.** Click **Zoom** to magnify the selected slice. Pan with the arrows, drag near a boundary to move it and click **Listen** to check the result.
+4. **Assign the audio.** Pick a slice, then a destination in the pink **Pad** row. Click **To pad** for one assignment or **Apply all** to map slices 1–16 to pads 1–16. Right-click a pad number to protect its sound from chopping.
+5. **Shape the hit.** Select the pad and adjust **Fade ms** or **Reverse**. If you move a marker later, apply the slice again to update the pad.
+
+For a quick kit, use **Chop 16** on **Beats**. **Chop zone** uses the area around the playhead, and **Grab** assigns a short region to the selected pad. To replace just one pad with a file, drop it directly on that pad or select it and click **Load pad**.
+
+### Program a beat
+
+On **Beats**, click a pad to select and hear it. Each pad has its own 16 steps. To hear a newly sliced kit in order, click **Sequence**, enable the top-bar **Beats** switch and start playback. Sequence replaces the existing hit pattern.
+
+To build a rhythm from the factory kit, click **Clear all**, then enter these hits. Step 1 is the leftmost button.
+
+| Pad | Steps | Variation |
+| --- | --- | --- |
+| 1 · Kick | 1, 5, 9, 13 | Click step 1 again to accent it. |
+| 2 · Snare | 5, 13 | Raise **FX send** for a roomier snare. |
+| 5 · Closed hat | 3, 7, 11, 15 | Right-click step 15 once for a double hit. |
+
+Click a step to cycle through normal, accent and off. Right-click to cycle through one to four hits within the step. Adjust **Swing** for the whole pattern. **Clear** affects the selected pad's hits. **Kit reset** restores all factory pads and clears their steps.
+
+Each pad has its own **Level**, **Pitch**, **Decay**, **Pan** and **FX send**. **Beat level** controls the whole kit, including the cloud pad and effects sends.
+
+Select a pad, click **Swap**, then click a second pad to exchange their sounds and patterns. **Restore** returns the selected pad to its factory sound.
+
+### MIDI and keyboard
+
+On MIDI channel 10, notes 36–51 trigger pads 1–16. Other notes play the cloud. Held MIDI notes take priority over automatic chord selection.
+
+With the **Beats** tab focused, use these computer keys. The table mirrors the pad grid from top to bottom.
+
+| Pads | Computer keys | Channel 10 MIDI notes |
+| --- | --- | --- |
+| 13–16 | `1` `2` `3` `4` | 48–51 |
+| 9–12 | `Q` `W` `E` `R` | 44–47 |
+| 5–8 | `A` `S` `D` `F` | 40–43 |
+| 1–4 | `Z` `X` `C` `V` | 36–39 |
+
+**Record** writes pad clicks and computer-key hits to the current step while the clock runs. To record an external MIDI performance, arm the instrument track and record in your DAW.
+
+### Change grains on individual steps
+
+Open **Steps** to give individual hits their own settings. These overrides, called step locks, affect **Rhythm loop** grains and sequenced cloud pad hits. The factory cloud pad is pad 16.
+
+1. Enable **Cloud** and **Rhythm loop**, set **Grid** to **1/16** and start the transport.
+2. Select step 1, drag **Position** near the start and click **Preview**.
+3. Select step 9, move **Position** near the end, set **Pitch** to +12 and choose **Reverse**. Preview again to hear the tail an octave higher.
+4. Use the labels below the controls to toggle individual locks. The four marks below each step show which settings are active. Right-click the step to clear them all.
+
+Unlocked steps use the current cloud controls. **Length** and **Loop seed** set the repeating rhythm variation. The 16 step locks repeat each bar.
+
+### Play a chord progression
+
+On **Pitch**, choose **Root**, **Scale** and **Pitch mode → Chord**. Release held MIDI notes and turn on **Chord seq**. Select a numbered chord, then click notes in the strip above the tabs to build it. Repeat for the next chord.
+
+The blue underline on the note strip shows the active chord. Set **Per chord** to one, two or four bars. Use **In loop** and **Skip** to include or exclude chords. **Solo bar** isolates the selected chord and **All bars** restores the full sequence. **Progression** generates a new set of eight chords.
+
+### Add movement
+
+- **Motion** gives each low-frequency oscillator (LFO) a target, shape, speed and depth. For a slow sweep, set **LFO 1 target** to **Position**, choose **Sine**, set **LFO 1 sync** to **2 bars** and raise **Depth**.
+- **Rack** connects five sources to ten destinations. Click a **+** to connect a source and an **X** to disconnect it. The slider below each column sets the amount and direction for that destination. The **STEP** row uses the eight **CV** sliders.
+- For a pulsing cloud, program the **Gate** lane on Beats. On Rack, set **Trigger** to **Gate lane**, enable **Gate VCA** and adjust **Gate length** and **Release**. This works with the drum sequence off.
+
+### Mix and repeat
+
+On **FX**, choose a **Window** to shape each grain's edges and **Scatter to** to constrain pitch variations to the scale or chord. Use **Lowpass** and **Drive** to shape the cloud, then add **Reverb** and **Delay**. **Delay sync** offers straight, triplet (**T**) and dotted (**D**) divisions. Choose **Free** to use **Delay time**.
+
+Hold **T** or the top-bar **Repeat** button to capture and repeat a short piece of the mix. Release it to resume playback. Use the **Stutter** lane on Beats to program repeats.
+
+### Save and recall sounds
+
+Open **Bank** and choose what each slot should remember.
+
+| Mode | What happens on recall |
+| --- | --- |
+| **Full sound** | Restores the recording, pad sounds, slices, tuning, pattern and controls. Use it to switch between different recordings. |
+| **Shared kit** | Restores the pattern and settings while keeping the current recording, tuning, slice markers and pad sounds. Use it to compare rhythms on the same kit. |
+
+Click **Store** beside a slot, or click **Save** in the footer and pick a number. Click the slot name, type a new name and press Return. Use **Recall** or click a filled number to load it. Right-click a number to clear it.
+
+**Save the DAW project to keep your bank.** The project embeds each referenced recording once, even when several pads and slots share it. **Undo** and **Redo** cover 16 editor actions, including slot overwrites, sample replacement and slider drags. History clears when the project reloads.
+
+### Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Grain is silent | Select a factory **Source**, check **Master** and **Bypass**, then play a MIDI note. For continuous playback, enable **Cloud** and start the transport. |
+| The pads play by hand but the pattern is silent | Enable top-bar **Beats**, turn off **Steps → Mute sequence** and check the pad's **Mute** and **Beat level**. Mute sequence stops programmed hits while live pads and existing tails can sound. |
+| The cloud ignores my progression | Release any held MIDI keys. After **Clean stretch**, switch **Pitch mode** from **Fixed** back to **Chord**. |
+| A slice still plays its old boundaries | Select the slice and pad, check **Protect**, then click **To pad** again. |
+| The host lists 106 parameters | VST3 adds 32 hidden MIDI assignments for channel-specific All Notes Off and All Sounds Off. Some hosts include them in the total. |
+| A prototype session will not load | Grain 0.2.0 uses `GRAIN002`. It cannot read projects saved by the 0.1 prototype. |
 
 ## Build and test
 
@@ -76,6 +192,6 @@ The demo renders 24 seconds from the built VST3 to `zig-out/Grain-demo.wav`. It 
 
 ## Implementation and credits
 
-The instrument follows [bilee’s GRAIN revision 13](https://github.com/bilee/grain-synth/tree/d60a2456e18bfd8199132cdc3801e925e4370f4a). The embedded textures and kit were rendered from its offline Web Audio recipes. To regenerate them, run `python3 tools/bake.py "/path/to/GRAIN — granular cloud synth (13).html"` with Chrome installed. The browser is only needed for regeneration. The Zig engine uses a bounded 192-voice pool, interpolated PCM playback, a feedback reverb and a peak limiter. The effects and grain envelopes have their own sound. Browser share codes and web storage are separate from the native project format.
+The instrument follows [bilee’s GRAIN revision 13](https://github.com/bilee/grain-synth/tree/d60a2456e18bfd8199132cdc3801e925e4370f4a). The embedded textures and kit were rendered from its offline Web Audio recipes. To regenerate them, run `python3 tools/bake.py "/path/to/GRAIN — granular cloud synth (13).html"` with Chrome installed. The effects and grain envelopes have their own sound. Browser share codes and web storage are separate from the native project format.
 
 The build layout, plug-in bindings, editor surface, automation queue and host tests adapt [Chrono](https://github.com/deastrobooking/Chrono/tree/1e75acb). The [Steinberg interface license](docs/VST3-LICENSE.txt) ships in the VST3 bundle. The reference repository did not include an explicit license for its sounds. Confirm redistribution permission with the author before publishing the bundled renders.
