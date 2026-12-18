@@ -1,8 +1,12 @@
 # Grain feature roadmap
 
-**Review date** 17 December 2026 · **Baseline** [Grain 0.1.0 at 2d0889a](https://github.com/deastrobooking/granular_zig/tree/2d0889a) · **Status** First upgrades implemented in 0.2.0
+**Review date** 17 December 2026 · **Baseline** [Grain 0.1.0 at 2d0889a](https://github.com/deastrobooking/granular_zig/tree/2d0889a) · **Status** First upgrades implemented in 0.2.0, editor rebuilt in 0.3.0
 
 [Open the sortable upgrade list as CSV](feature-upgrades.csv) · [Jump to the product comparison](#comparison-research)
+
+## Version 0.3.0
+
+The editor now follows the design of the original GRAIN web synth, and the features it had that the plug-in lacked were added. The [playing guide](../README.md) covers them. Share codes deliver the settings part of item 13, without samples. Hit recording now snaps to the nearest step, which is a first part of item 8. No ranked item is complete in this version.
 
 ## Version 0.2.0
 

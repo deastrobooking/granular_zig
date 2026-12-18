@@ -1,64 +1,55 @@
-//! NOVABOY src/ui/font.zig. Each glyph has seven rows of five bits.
-pub fn glyph(c: u8) [7]u5 {
-    return switch (c) {
-        'A' => .{ 14, 17, 17, 31, 17, 17, 17 },
-        'B' => .{ 30, 17, 17, 30, 17, 17, 30 },
-        'C' => .{ 14, 17, 16, 16, 16, 17, 14 },
-        'D' => .{ 30, 17, 17, 17, 17, 17, 30 },
-        'E' => .{ 31, 16, 16, 30, 16, 16, 31 },
-        'F' => .{ 31, 16, 16, 30, 16, 16, 16 },
-        'G' => .{ 14, 17, 16, 23, 17, 17, 15 },
-        'H' => .{ 17, 17, 17, 31, 17, 17, 17 },
-        'I' => .{ 14, 4, 4, 4, 4, 4, 14 },
-        'J' => .{ 7, 2, 2, 2, 18, 18, 12 },
-        'K' => .{ 17, 18, 20, 24, 20, 18, 17 },
-        'L' => .{ 16, 16, 16, 16, 16, 16, 31 },
-        'M' => .{ 17, 27, 21, 21, 17, 17, 17 },
-        'N' => .{ 17, 25, 21, 19, 17, 17, 17 },
-        'O' => .{ 14, 17, 17, 17, 17, 17, 14 },
-        'P' => .{ 30, 17, 17, 30, 16, 16, 16 },
-        'Q' => .{ 14, 17, 17, 17, 21, 18, 13 },
-        'R' => .{ 30, 17, 17, 30, 20, 18, 17 },
-        'S' => .{ 15, 16, 16, 14, 1, 1, 30 },
-        'T' => .{ 31, 4, 4, 4, 4, 4, 4 },
-        'U' => .{ 17, 17, 17, 17, 17, 17, 14 },
-        'V' => .{ 17, 17, 17, 17, 17, 10, 4 },
-        'W' => .{ 17, 17, 17, 21, 21, 27, 17 },
-        'X' => .{ 17, 17, 10, 4, 10, 17, 17 },
-        'Y' => .{ 17, 17, 10, 4, 4, 4, 4 },
-        'Z' => .{ 31, 1, 2, 4, 8, 16, 31 },
-        '0' => .{ 14, 17, 19, 21, 25, 17, 14 },
-        '1' => .{ 4, 12, 4, 4, 4, 4, 14 },
-        '2' => .{ 14, 17, 1, 2, 4, 8, 31 },
-        '3' => .{ 30, 1, 1, 14, 1, 1, 30 },
-        '4' => .{ 2, 6, 10, 18, 31, 2, 2 },
-        '5' => .{ 31, 16, 16, 30, 1, 1, 30 },
-        '6' => .{ 14, 16, 16, 30, 17, 17, 14 },
-        '7' => .{ 31, 1, 2, 4, 8, 8, 8 },
-        '8' => .{ 14, 17, 17, 14, 17, 17, 14 },
-        '9' => .{ 14, 17, 17, 15, 1, 1, 14 },
-        '&' => .{ 12, 18, 20, 8, 21, 18, 13 },
-        '/' => .{ 1, 1, 2, 4, 8, 16, 16 },
-        '%' => .{ 25, 25, 2, 4, 8, 19, 19 },
-        '+' => .{ 0, 4, 4, 31, 4, 4, 0 },
-        '-' => .{ 0, 0, 0, 14, 0, 0, 0 },
-        '.' => .{ 0, 0, 0, 0, 0, 4, 4 },
-        ':' => .{ 0, 4, 4, 0, 4, 4, 0 },
-        ',' => .{ 0, 0, 0, 0, 4, 4, 8 },
-        '!' => .{ 4, 4, 4, 4, 4, 0, 4 },
-        '?' => .{ 14, 17, 1, 2, 4, 0, 4 },
-        '<' => .{ 2, 4, 8, 16, 8, 4, 2 },
-        '>' => .{ 8, 4, 2, 1, 2, 4, 8 },
-        '\'' => .{ 4, 4, 8, 0, 0, 0, 0 },
-        '*' => .{ 0, 21, 14, 31, 14, 21, 0 },
-        ';' => .{ 0, 4, 4, 0, 4, 4, 8 },
-        '[' => .{ 14, 8, 8, 8, 8, 8, 14 },
-        ']' => .{ 14, 2, 2, 2, 2, 2, 14 },
-        '#' => .{ 10, 10, 31, 10, 31, 10, 10 },
-        '(' => .{ 2, 4, 8, 8, 8, 4, 2 },
-        ')' => .{ 8, 4, 2, 2, 2, 4, 8 },
-        // Lower case is drawn in capitals, so story scripts can be written in ordinary sentences.
-        'a'...'z' => glyph(c - 32),
-        else => @splat(0),
+//! Coverage masks for the editor's lettering, baked by tools/font.py at two pixels per point.
+const std = @import("std");
+const data = @embedFile("assets/font.bin");
+const extra = [_]u21{ '·', '×', '→', '←', '▶', '■', '●', '▾' };
+const count = 95 + extra.len;
+pub const Face = enum { small, body, value };
+/// Device pixels. The advance of every glyph is the cell width.
+pub const Cell = struct { w: usize, h: usize };
+const cells = [_]Cell{ .{ .w = 12, .h = 26 }, .{ .w = 13, .h = 28 }, .{ .w = 15, .h = 32 } };
+pub const logo = Cell{ .w = 34, .h = 50 };
+const starts = blk: {
+    var a: [cells.len + 1]usize = undefined;
+    a[0] = 0;
+    for (cells, 0..) |c, i| a[i + 1] = a[i] + c.w * c.h * count;
+    break :blk a;
+};
+comptime {
+    std.debug.assert(data.len == starts[cells.len] + 5 * logo.w * logo.h);
+}
+pub fn cell(face: Face) Cell {
+    return cells[@backingInt(face)];
+}
+pub fn glyph(face: Face, ch: u21) []const u8 {
+    const i: usize = if (ch >= 32 and ch < 127) ch - 32 else 95 + (std.mem.findScalar(u21, &extra, ch) orelse return glyph(face, '?'));
+    const c = cell(face);
+    return data[starts[@backingInt(face)] + i * c.w * c.h ..][0 .. c.w * c.h];
+}
+pub fn letter(i: usize) []const u8 {
+    return data[starts[cells.len] + i * logo.w * logo.h ..][0 .. logo.w * logo.h];
+}
+/// File names can be cut in the middle of a character, so a bad byte reads as '?'.
+pub const Text = struct {
+    str: []const u8,
+    pub fn next(t: *Text) ?u21 {
+        if (t.str.len == 0) return null;
+        const n = std.unicode.utf8ByteSequenceLength(t.str[0]) catch 1;
+        const take = @min(n, t.str.len);
+        defer t.str = t.str[take..];
+        return std.unicode.utf8Decode(t.str[0..take]) catch '?';
+    }
+};
+pub fn length(str: []const u8) usize {
+    var t = Text{ .str = str };
+    var n: usize = 0;
+    while (t.next()) |_| n += 1;
+    return n;
+}
+test "every cell is in range and a cut name stays readable" {
+    for ([_]Face{ .small, .body, .value }) |face| for ([_]u21{ ' ', '~', '▾', 0x1f600 }) |ch| {
+        const c = cell(face);
+        try std.testing.expectEqual(c.w * c.h, glyph(face, ch).len);
     };
+    try std.testing.expectEqual(2, length("a\xe2\x96c"));
+    try std.testing.expectEqual(2, length("a\xe2"));
 }

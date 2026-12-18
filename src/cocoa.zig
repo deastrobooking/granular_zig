@@ -10,8 +10,8 @@ const Point = extern struct { x: f64, y: f64 };
 const Size = extern struct { w: f64, h: f64 };
 const Frame = extern struct { origin: Point, size: Size };
 const ratio = @as(f64, Screen.height) / Screen.width;
-const min_width = 750;
-const max_width = 2000;
+const min_width = 840;
+const max_width = 2240;
 fn fit(width: f64) Size {
     const w = std.math.clamp(@round(width), min_width, max_width);
     return .{ .w = w, .h = @round(w * ratio) };
@@ -64,7 +64,7 @@ fn viewClass() ?Obj {
     while (suffix < 1024) : (suffix += 1) {
         const name = std.fmt.bufPrintSentinel(&buf, "GrainView_{x}_{d}", .{ @intFromPtr(&view_class), suffix }, 0) catch unreachable;
         const class = objc_allocateClassPair(objc_getClass("NSImageView"), name, 0) orelse continue;
-        inline for (.{ .{ "mouseDown:", &down }, .{ "mouseDragged:", &drag }, .{ "mouseUp:", &up }, .{ "rightMouseDown:", &rightDown }, .{ "rightMouseDragged:", &drag }, .{ "rightMouseUp:", &up }, .{ "grainTick:", &tick }, .{ "keyDown:", &keyDown }, .{ "keyUp:", &keyUp } }) |pair| {
+        inline for (.{ .{ "mouseDown:", &down }, .{ "mouseDragged:", &drag }, .{ "mouseUp:", &up }, .{ "rightMouseDown:", &rightDown }, .{ "rightMouseDragged:", &drag }, .{ "rightMouseUp:", &up }, .{ "grainTick:", &tick }, .{ "scrollWheel:", &scrollWheel }, .{ "keyDown:", &keyDown }, .{ "keyUp:", &keyUp } }) |pair| {
             if (!class_addMethod(class, sel(pair[0]), @ptrCast(pair[1]), "v@:@")) {
                 objc_disposeClassPair(class);
                 return null;
@@ -100,9 +100,9 @@ fn drawRect(obj: Obj, _: Obj, _: Frame) callconv(.c) void {
     const backing = if (maybe(obj, "window")) |window| factor(window, sel("backingScaleFactor")) else 1;
     // Whole pixel multiples stay crisp. Other sizes need smoothing to keep
     // every stroke of the font the same weight.
-    const pixels = v.size.w * backing / Screen.width;
+    const pixels = v.size.w * backing / Screen.columns;
     const interpolate: *const fn (Obj, Obj, usize) callconv(.c) void = @ptrCast(&objc_msgSend);
-    interpolate(context, sel("setImageInterpolation:"), if (pixels == @round(pixels)) 1 else 3);
+    interpolate(context, sel("setImageInterpolation:"), if (pixels >= 1 and pixels == @round(pixels)) 1 else 3);
     const draw: *const fn (Obj, Obj, Frame) callconv(.c) void = @ptrCast(&objc_msgSend);
     draw(image, sel("drawInRect:"), .{ .origin = .{ .x = 0, .y = 0 }, .size = v.size });
 }
@@ -113,6 +113,7 @@ pub const View = struct {
     timer: ?Obj = null,
     editor: Editor = .{},
     size: Size = fit(Screen.width),
+    wheel: f64 = 0,
     fn resized(self: *View, s: Size) void {
         self.size = s;
         const frame: *const fn (Obj, Obj, Size) callconv(.c) void = @ptrCast(&objc_msgSend);
@@ -126,10 +127,11 @@ pub const View = struct {
 
     fn paint(self: *View) void {
         self.editor.draw(instance(self.plugin));
+        if (self.editor.screen.pixels.len == 0) return;
         const rgb = CGColorSpaceCreateDeviceRGB() orelse return;
         defer CGColorSpaceRelease(rgb);
         // kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst
-        const ctx = CGBitmapContextCreate(&self.editor.screen.pixels, Screen.width, Screen.height, 8, Screen.width * 4, rgb, 0x2006) orelse return;
+        const ctx = CGBitmapContextCreate(self.editor.screen.pixels.ptr, Screen.columns, Screen.rows, 8, Screen.columns * 4, rgb, 0x2006) orelse return;
         defer CGContextRelease(ctx);
         const cg = CGBitmapContextCreateImage(ctx) orelse return;
         defer CGImageRelease(cg);
@@ -151,16 +153,16 @@ pub const View = struct {
     }
 };
 
-fn localPoint(obj: Obj, event: Obj) Point {
-    const get: *const fn (Obj, Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
-    const convert: *const fn (Obj, Obj, Point, ?Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
-    return convert(obj, sel("convertPoint:fromView:"), get(event, sel("locationInWindow")), null);
-}
-/// In surface pixels, whatever the size of the view.
 fn location(obj: Obj, event: Obj) Point {
+    const get: *const fn (Obj, Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
+    return surface(obj, get(event, sel("locationInWindow")));
+}
+/// Window coordinates to surface points, whatever the size of the view.
+fn surface(obj: Obj, at: Point) Point {
     const size = (View.from(obj) orelse unreachable).size;
+    const convert: *const fn (Obj, Obj, Point, ?Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
+    var pt = convert(obj, sel("convertPoint:fromView:"), at, null);
     const flipped: *const fn (Obj, Obj) callconv(.c) bool = @ptrCast(&objc_msgSend);
-    var pt = localPoint(obj, event);
     if (!flipped(obj, sel("isFlipped"))) pt.y = size.h - pt.y;
     const scaling = Screen.width / size.w;
     return .{ .x = @floor(pt.x * scaling), .y = @floor(pt.y * scaling) };
@@ -182,16 +184,12 @@ fn drop(obj: Obj, _: Obj, sender: Obj) callconv(.c) bool {
     const pt = convert(obj, sel("convertPoint:fromView:"), get(sender, sel("draggingLocation")), null);
     const x = pt.x * Screen.width / v.size.w;
     const y = (if (flipped(obj, sel("isFlipped"))) pt.y else v.size.h - pt.y) * Screen.height / v.size.h;
-    var dest: usize = 16;
-    if (v.editor.tab == 1 and x >= 20 and x < 384 and y >= 355 and y < 539) {
-        const row: usize = @intFromFloat((y - 355) / 46);
-        dest = (3 - row) * 4 + @as(usize, @intFromFloat((x - 20) / 91));
-    }
-    return stage(v, url, dest);
+    const pad = if (v.editor.tab == 1) Editor.padAt(@intFromFloat(x), @intFromFloat(y)) else null;
+    return stage(v, url, pad orelse 16);
 }
 fn stage(v: *View, url: Obj, i: usize) bool {
     const sample = decode(url, i == 16) catch {
-        v.editor.message = "Could not decode file";
+        v.editor.say("couldn't read that file · try WAV, AIFF or MP3", .{});
         return false;
     };
     if (v.editor.pending) |old| old.release();
@@ -215,7 +213,12 @@ fn click(obj: Obj, event: Obj, right: bool) void {
 
     const focus: *const fn (Obj, Obj, Obj) callconv(.c) bool = @ptrCast(&objc_msgSend);
     if (maybe(obj, "window")) |win| _ = focus(win, sel("makeFirstResponder:"), obj);
-    v.editor.press(instance(v.plugin), @intFromFloat(pt.x), @intFromFloat(pt.y), right or flags(event, sel("modifierFlags")) & 0x40000 != 0);
+    const mods = flags(event, sel("modifierFlags"));
+    const clicks: *const fn (Obj, Obj) callconv(.c) isize = @ptrCast(&objc_msgSend);
+    v.editor.shift = mods & 0x20000 != 0;
+    v.editor.double = clicks(event, sel("clickCount")) == 2;
+    v.editor.press(instance(v.plugin), @intFromFloat(pt.x), @intFromFloat(pt.y), right or mods & 0x40000 != 0);
+    clipboard(v);
     if (v.editor.open) |i| {
         v.editor.open = null;
         const panel = object(objc_getClass("NSOpenPanel"), "openPanel");
@@ -228,16 +231,82 @@ fn click(obj: Obj, event: Obj, right: bool) void {
     }
     if (View.from(obj)) |cur| cur.paint();
 }
+extern const NSPasteboardTypeString: Obj;
+/// Share codes travel through the system clipboard.
+fn clipboard(v: *View) void {
+    const kind = v.editor.clip;
+    v.editor.clip = .none;
+    if (kind == .none) return;
+    const p = instance(v.plugin);
+    const board = object(objc_getClass("NSPasteboard"), "generalPasteboard");
+    if (kind == .paste) {
+        const read: *const fn (Obj, Obj, Obj) callconv(.c) ?Obj = @ptrCast(&objc_msgSend);
+        const string = read(board, sel("stringForType:"), NSPasteboardTypeString) orelse return v.editor.say("the clipboard has no text", .{});
+        const chars: *const fn (Obj, Obj) callconv(.c) ?c.String = @ptrCast(&objc_msgSend);
+        const text = chars(string, sel("UTF8String")) orelse return v.editor.say("the clipboard has no text", .{});
+        return v.editor.paste(p, std.mem.span(text));
+    }
+    var buf: [share.max + 1]u8 = undefined;
+    const code = if (kind == .copy) share.setup(p, buf[0..share.max]) else share.slots(p, buf[0..share.max]);
+    if (code.len == 0) return v.editor.say("no saved slots yet · press save, then click a slot", .{});
+    buf[code.len] = 0;
+    const make: *const fn (Obj, Obj, [*]const u8) callconv(.c) ?Obj = @ptrCast(&objc_msgSend);
+    const string = make(objc_getClass("NSString"), sel("stringWithUTF8String:"), &buf) orelse return;
+    const clear: *const fn (Obj, Obj) callconv(.c) isize = @ptrCast(&objc_msgSend);
+    _ = clear(board, sel("clearContents"));
+    const put: *const fn (Obj, Obj, Obj, Obj) callconv(.c) bool = @ptrCast(&objc_msgSend);
+    if (!put(board, sel("setString:forType:"), string, NSPasteboardTypeString)) return v.editor.say("the clipboard refused the code", .{});
+    v.editor.say("{s} copied as a code · recordings are not included", .{if (kind == .copy) @as([]const u8, "this setup") else "every saved slot"});
+}
+fn scrollWheel(obj: Obj, _: Obj, event: Obj) callconv(.c) void {
+    const v = View.from(obj) orelse return;
+    const number: *const fn (Obj, Obj) callconv(.c) f64 = @ptrCast(&objc_msgSend);
+    const flag: *const fn (Obj, Obj) callconv(.c) bool = @ptrCast(&objc_msgSend);
+    const flags: *const fn (Obj, Obj) callconv(.c) usize = @ptrCast(&objc_msgSend);
+    const mods = flags(event, sel("modifierFlags"));
+    // Coasting after the fingers lift would overshoot the value.
+    const coasting: *const fn (Obj, Obj) callconv(.c) usize = @ptrCast(&objc_msgSend);
+    if (coasting(event, sel("momentumPhase")) != 0) return;
+    const precise = flag(event, sel("hasPreciseScrollingDeltas"));
+    // macOS turns a shifted vertical scroll into a horizontal one.
+    const dy = number(event, sel("scrollingDeltaY"));
+    v.wheel += if (dy != 0) dy else number(event, sel("scrollingDeltaX"));
+    const unit: f64 = if (precise) 6 else 1;
+    if (!precise and v.wheel != 0 and @abs(v.wheel) < 1) v.wheel = std.math.sign(v.wheel);
+    const steps = std.math.clamp(@trunc(v.wheel / unit), -20, 20);
+    if (steps == 0) return;
+    v.wheel = 0;
+    const pt = location(obj, event);
+    v.editor.shift = mods & 0x20000 != 0;
+    v.editor.scroll(instance(v.plugin), @intFromFloat(pt.x), @intFromFloat(pt.y), @intFromFloat(steps));
+    v.paint();
+}
+/// Asking for the pointer once per frame avoids a tracking area that must follow every resize.
+fn trackHover(obj: Obj, v: *View) void {
+    v.editor.hover_x = -1;
+    v.editor.hover_y = -1;
+    const window = maybe(obj, "window") orelse return;
+    const get: *const fn (Obj, Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
+    const pt = surface(obj, get(window, sel("mouseLocationOutsideOfEventStream")));
+    if (pt.x < 0 or pt.y < 0 or pt.x >= Screen.width or pt.y >= Screen.height) return;
+    v.editor.hover_x = @intFromFloat(pt.x);
+    v.editor.hover_y = @intFromFloat(pt.y);
+}
 fn drag(obj: Obj, _: Obj, event: Obj) callconv(.c) void {
     const v = View.from(obj) orelse return;
     const pt = location(obj, event);
+    const flags: *const fn (Obj, Obj) callconv(.c) usize = @ptrCast(&objc_msgSend);
+    v.editor.shift = flags(event, sel("modifierFlags")) & 0x20000 != 0;
     v.editor.move(instance(v.plugin), @intFromFloat(pt.x), @intFromFloat(pt.y));
 }
 fn up(obj: Obj, _: Obj, _: Obj) callconv(.c) void {
     if (View.from(obj)) |v| v.editor.finish(instance(v.plugin));
 }
 fn tick(obj: Obj, _: Obj, _: Obj) callconv(.c) void {
-    if (View.from(obj)) |v| v.paint();
+    const v = View.from(obj) orelse return;
+    trackHover(obj, v);
+    v.editor.animate(instance(v.plugin));
+    v.paint();
 }
 fn acceptFocus(_: Obj, _: Obj) callconv(.c) bool {
     return true;
@@ -269,7 +338,9 @@ fn keyboard(obj: Obj, event: Obj, pressed: bool) void {
         return;
     }
     if (mods & 0x1c0000 == 0) {
-        if (pressed and repeats(event, sel("isARepeat"))) return;
+        // Only the arrow keys act again while held.
+        if (pressed and (key < 123 or key > 126) and repeats(event, sel("isARepeat"))) return;
+        v.editor.shift = mods & 0x20000 != 0;
         if (v.editor.key(instance(v.plugin), key, pressed)) return;
     }
     if (maybe(obj, "nextResponder")) |next| set(next, if (pressed) "keyDown:" else "keyUp:", event);
@@ -309,6 +380,7 @@ fn destroy(p: *const c.Plugin) callconv(.c) void {
     set(v.image_view, "setImage:", null);
     send(v.image_view, "release");
     if (v.editor.pending) |sample| sample.release();
+    v.editor.deinit();
     std.heap.page_allocator.destroy(v);
 }
 fn parent(p: *const c.Plugin, window: *const c.Window) callconv(.c) bool {
@@ -387,6 +459,7 @@ pub const gui = c.Gui{
 };
 
 const project = @import("project.zig");
+const share = @import("share.zig");
 const Format = extern struct {
     rate: f64 = 44100,
     format: u32 = 0x6c70636d,
@@ -419,10 +492,14 @@ fn decode(url: Obj, source: bool) !*project.Sample {
         if (count == 0) break;
         n += count;
     }
-    if (n < 2) return error.Empty;
-    const sample = try project.Sample.create(@min(n, max));
+    // Encoders pad the start with silence. Skip up to half a second of it.
+    var start: usize = 0;
+    while (start < @min(n, 22050) and @max(@abs(@as(i32, temp[start][0])), @abs(@as(i32, temp[start][1]))) < 98) start += 1;
+    if (start == 22050 or start == n) start = 0;
+    if (n - start < 2) return error.Empty;
+    const sample = try project.Sample.create(@min(n, max) - start);
     sample.trimmed = n > max;
-    @memcpy(sample.pcm, temp[0..sample.pcm.len]);
+    @memcpy(sample.pcm, temp[start..][0..sample.pcm.len]);
     const str: *const fn (Obj, Obj) callconv(.c) c.String = @ptrCast(&objc_msgSend);
     const name = std.mem.span(str(object(url, "lastPathComponent"), sel("UTF8String")));
     const len = @min(name.len, sample.name.len);

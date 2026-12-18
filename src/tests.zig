@@ -56,6 +56,7 @@ test "Native editor, chopped samples, slot recall and truncated state" {
     const ui = try std.testing.allocator.create(Editor);
     defer std.testing.allocator.destroy(ui);
     ui.* = .{};
+    defer ui.deinit();
     const sample = try project.Sample.create(4096);
     @memset(sample.pcm, .{ 1234, -1234 });
     ui.loaded(inst, 16, sample);
@@ -64,12 +65,12 @@ test "Native editor, chopped samples, slot recall and truncated state" {
         ui.draw(inst);
     }
     ui.tab = 1;
-    ui.press(inst, 890, 470, false);
+    ui.press(inst, 90, 660, false);
     try std.testing.expectEqual(256, inst.edit.padFrames(0).len);
-    ui.press(inst, 400, 390, false);
+    ui.press(inst, 351, 490, false);
     try std.testing.expectEqual(0, inst.edit.pattern.pads[0].steps[0]);
-    ui.press(inst, 40, 713, false);
-    ui.press(inst, 114, 713, false);
+    ui.press(inst, 834, 25, false);
+    ui.press(inst, 590, 25, false);
     try std.testing.expectEqual(1, inst.bank.used);
     const chopped = inst.edit.samples[0].?.pcm[128][1];
     try std.testing.expectEqual(-1234, chopped);
@@ -217,6 +218,7 @@ test "full and shared slots reopen with one copy per recording, editing is rever
     const ui = try std.testing.allocator.create(Editor);
     defer std.testing.allocator.destroy(ui);
     ui.* = .{ .tab = 6 };
+    defer ui.deinit();
     const first = try project.Sample.create(8192);
     for (first.pcm, 0..) |*pair, i| pair.* = .{ @intCast(i), 1 };
     @memcpy(first.name[0..3], "One");
@@ -225,21 +227,21 @@ test "full and shared slots reopen with one copy per recording, editing is rever
     const out = c.OutStream{ .ctx = &st, .write = Stream.write };
     try std.testing.expect(plugin.save(plug, &out));
     const before = st.n;
-    ui.press(p, 126, 550, true);
-    ui.press(p, 81, 150, false);
+    ui.press(p, 110, 570, true);
+    ui.press(p, 84, 150, false);
     ui.move(p, 100, 150);
     ui.finish(p);
-    ui.press(p, 881, 466, false);
+    ui.press(p, 550, 686, false);
     try std.testing.expectEqual(0, p.edit.pattern.pads[0].sound);
-    try std.testing.expectEqual(682, p.edit.padFrames(1)[0][0]);
+    try std.testing.expectEqual(632, p.edit.padFrames(1)[0][0]);
     try std.testing.expect(p.edit.samples[1] == first);
-    ui.press(p, 550, 710, false);
+    ui.press(p, 880, 25, false);
     try std.testing.expectEqual(null, p.edit.samples[1]);
-    ui.press(p, 660, 710, false);
+    ui.press(p, 940, 25, false);
     try std.testing.expect(p.edit.samples[1] == first);
     p.storeSlot(0, true);
     ui.tab = 8;
-    ui.press(p, 111, 450, false);
+    ui.press(p, 150, 470, false);
     for ("Loop A") |ch| ui.typeName(p, ch);
     ui.typeName(p, 13);
     try std.testing.expectEqualStrings("Loop A", std.mem.sliceTo(&p.bank.names[0], 0));
@@ -261,16 +263,16 @@ test "full and shared slots reopen with one copy per recording, editing is rever
     try std.testing.expectEqual(8192, q.edit.texture(6).len);
     try std.testing.expect(q.edit.samples[16] == q.edit.samples[1]);
     try std.testing.expectEqualStrings("Loop A", std.mem.sliceTo(&q.bank.names[0], 0));
-    try std.testing.expectEqual(682, q.edit.extra.cuts.points[1]);
+    try std.testing.expectEqual(632, q.edit.extra.cuts.points[1]);
     q.recallSlot(2);
     try std.testing.expectEqual(8192, q.edit.texture(6).len);
     q.recallSlot(1);
     try std.testing.expectEqual(456, q.edit.texture(6)[0][1]);
-    try std.testing.expectEqual(682, q.edit.padFrames(1)[0][0]);
+    try std.testing.expectEqual(632, q.edit.padFrames(1)[0][0]);
     ui.tab = 0;
     const count = p.history.cursor;
-    ui.press(p, 104, 481, false);
-    for (22..120) |x| ui.move(p, @intCast(x), 481);
+    ui.press(p, 62, 416, false);
+    for (22..120) |x| ui.move(p, @intCast(x), 416);
     ui.finish(p);
     try std.testing.expectEqual(count + 1, p.history.cursor);
     p.history.travel(p, false);
@@ -323,16 +325,17 @@ test "kit reset, swap, clear, mutate and import cancellation preserve history" {
     const ui = try std.testing.allocator.create(Editor);
     defer std.testing.allocator.destroy(ui);
     ui.* = .{ .tab = 1 };
+    defer ui.deinit();
     const b = try project.Sample.create(512);
     @memset(b.pcm, .{ 123, 456 });
     ui.loaded(p, 0, b);
     const original = p.capture();
-    ui.press(p, 780, 470, false);
-    ui.press(p, 140, 501, false);
+    ui.press(p, 950, 583, false);
+    ui.press(p, 130, 575, false);
     try std.testing.expect(p.edit.samples[1] == b);
     p.history.travel(p, false);
     try std.testing.expect(p.edit.samples[0] == b);
-    for ([_][2]i32{ .{ 681, 500 }, .{ 925, 444 }, .{ 461, 716 } }) |pt| {
+    for ([_][2]i32{ .{ 90, 724 }, .{ 820, 412 }, .{ 1066, 25 } }) |pt| {
         ui.press(p, pt[0], pt[1], false);
         try std.testing.expect(!std.meta.eql(original, p.capture()));
         p.history.travel(p, false);
@@ -341,9 +344,9 @@ test "kit reset, swap, clear, mutate and import cancellation preserve history" {
     }
     ui.pending = try project.Sample.create(8);
     ui.destination = 0;
-    ui.press(p, 910, 715, false);
+    ui.press(p, 1040, 765, false);
     try std.testing.expect(p.edit.samples[0] == b and ui.pending == null);
-    for (0..24) |_| ui.press(p, 401, 390, false);
+    for (0..24) |_| ui.press(p, 351, 490, false);
     try std.testing.expectEqual(16, p.history.len);
     for (0..16) |_| p.history.travel(p, false);
     try std.testing.expectEqual(0, p.history.cursor);
@@ -395,4 +398,261 @@ test "a full minute costs one PCM payload after chopping and saving all eight sl
     bytes = 0;
     try std.testing.expect(plugin.save(plug, &stream));
     try std.testing.expectEqual(metadata + 4 + 32 + frames * @sizeOf(project.Pcm), bytes);
+}
+
+const Session = struct {
+    plug: *const c.Plugin,
+    p: *plugin.Instance,
+    ui: *Editor,
+    fn open(tab: usize) !Session {
+        const plug = plugin.createEngine(&host).?;
+        const ui = try std.testing.allocator.create(Editor);
+        ui.* = .{ .tab = tab };
+        return .{ .plug = plug, .p = plugin.instance(plug), .ui = ui };
+    }
+    fn close(s: Session) void {
+        s.ui.deinit();
+        std.testing.allocator.destroy(s.ui);
+        s.plug.destroy(s.plug);
+    }
+    fn get(s: Session, id: ctrl.Id) i32 {
+        return s.p.get(@backingInt(id));
+    }
+};
+test "a share code restores settings without audio, and a damaged one changes nothing" {
+    const share = @import("share.zig");
+    const a = try Session.open(0);
+    defer a.close();
+    a.p.put(@backingInt(ctrl.Id.density), 71);
+    a.p.put(@backingInt(ctrl.Id.master), 12);
+    a.p.edit.pattern.pads[3].steps[7] = 2;
+    a.p.edit.assign(2, 1, 100, 900, true);
+    a.ui.loaded(a.p, 16, try project.Sample.create(4096));
+    a.p.edit.assign(5, 6, 0, 512, true);
+    var buf: [share.max]u8 = undefined;
+    const code = share.setup(a.p, &buf);
+    const b = try Session.open(0);
+    defer b.close();
+    const before = b.p.capture();
+    buf[60] = if (buf[60] == 'A') 'B' else 'A';
+    b.ui.paste(b.p, code);
+    try std.testing.expectEqualDeep(before, b.p.capture());
+    b.ui.paste(b.p, "NG1:something else");
+    try std.testing.expectEqualDeep(before, b.p.capture());
+    var spaced: [share.max + 2]u8 = undefined;
+    const fresh = share.setup(a.p, &buf);
+    b.ui.paste(b.p, try std.fmt.bufPrint(&spaced, "{s}\r\n", .{fresh}));
+    try std.testing.expectEqual(71, b.get(.density));
+    try std.testing.expectEqual(80, b.get(.master));
+    try std.testing.expectEqual(0, b.get(.source));
+    try std.testing.expectEqual(2, b.p.edit.pattern.pads[3].steps[7]);
+    // The factory slice survives. The pad that needs the recording plays its drum.
+    try std.testing.expectEqual(800, b.p.edit.padFrames(2).len);
+    try std.testing.expectEqual(5, b.p.edit.pattern.pads[5].sound);
+    b.p.history.travel(b.p, false);
+    try std.testing.expectEqualDeep(before, b.p.capture());
+    try std.testing.expectEqual(0, share.slots(a.p, &buf).len);
+    for (0..8) |i| a.p.storeSlot(i, true);
+    b.p.storeSlot(7, true);
+    a.p.clearSlot(7);
+    b.ui.paste(b.p, share.slots(a.p, &buf));
+    try std.testing.expectEqual(255, b.p.bank.used);
+    try std.testing.expectEqual(128, b.p.bank.full);
+    b.p.recallSlot(0);
+    try std.testing.expectEqual(71, b.get(.density));
+    var st = Stream{};
+    try std.testing.expect(plugin.save(b.plug, &.{ .ctx = &st, .write = Stream.write }));
+    try std.testing.expect(plugin.load(a.plug, &.{ .ctx = &st, .read = Stream.read }));
+}
+test "a slot leaves the output level and bypass alone" {
+    const s = try Session.open(0);
+    defer s.close();
+    s.p.storeSlot(0, true);
+    s.p.put(@backingInt(ctrl.Id.master), 33);
+    s.p.put(@backingInt(ctrl.Id.bypass), 1);
+    s.p.put(@backingInt(ctrl.Id.size), 5);
+    s.p.recallSlot(0);
+    try std.testing.expectEqual(33, s.get(.master));
+    try std.testing.expectEqual(1, s.get(.bypass));
+    try std.testing.expectEqual(60, s.get(.size));
+}
+test "recording snaps a late hit to the next step and does not double it" {
+    const s = try Session.open(1);
+    defer s.close();
+    const e = &s.p.engine;
+    try e.init(48000);
+    for (&s.p.edit.pattern.pads) |*pad| pad.steps = @splat(0);
+    s.p.publish();
+    s.p.put(@backingInt(ctrl.Id.beats), 1);
+    s.p.put(@backingInt(ctrl.Id.swing), 0);
+    const None = struct {
+        fn size(_: *const c.Input) callconv(.c) u32 {
+            return 0;
+        }
+        fn get(_: *const c.Input, _: u32) callconv(.c) ?*const c.Header {
+            return null;
+        }
+    };
+    const input = c.Input{ .ctx = null, .size = None.size, .get = None.get };
+    // A step lasts 6102 samples at 118 BPM.
+    s.p.run(4000, null, &input, .{});
+    try std.testing.expect(s.p.status.late.load(.monotonic));
+    s.ui.record = true;
+    s.ui.shift = true;
+    try std.testing.expect(s.ui.key(s.p, 7, true)); // X, pad 2
+    try std.testing.expectEqual(0, s.p.edit.pattern.pads[1].steps[0]);
+    try std.testing.expectEqual(2, s.p.edit.pattern.pads[1].steps[1]);
+    s.p.run(1000, null, &input, .{});
+    try std.testing.expectEqual(1, e.n);
+    s.p.run(3000, null, &input, .{});
+    try std.testing.expectEqual(2, e.step);
+    try std.testing.expectEqual(1, e.n);
+    try std.testing.expectEqual(0, e.skip[1]);
+    // Softer hits are recorded as ordinary steps at a lower level.
+    s.ui.shift = false;
+    s.ui.press(s.p, 100, 590, false); // near the bottom of pad 2
+    s.p.run(16, null, &input, .{});
+    try std.testing.expect(s.p.velocity[1].load(.monotonic) < 80);
+    // The next pass plays the recorded step.
+    _ = s.p.status.hits.swap(0, .monotonic);
+    s.p.run(6102 * 15, null, &input, .{});
+    try std.testing.expectEqual(17, e.step);
+    try std.testing.expectEqual(0, s.p.status.hits.swap(0, .monotonic));
+    s.p.run(6102, null, &input, .{});
+    try std.testing.expectEqual(18, e.step);
+    try std.testing.expectEqual(2, s.p.status.hits.load(.monotonic));
+}
+test "a held repeat starts on the next sixteenth while the clock runs" {
+    const s = try Session.open(0);
+    defer s.close();
+    const e = &s.p.engine;
+    try e.init(48000);
+    var params = ctrl.defaults;
+    params[@backingInt(ctrl.Id.cloud)] = 1;
+    params[@backingInt(ctrl.Id.swing)] = 0;
+    const snap = project.Snapshot{};
+    e.begin(&snap, params);
+    e.hold(true);
+    try std.testing.expect(e.fx.repeat != 0);
+    e.hold(false);
+    e.transport(true, 120, 0);
+    for (0..1000) |_| _ = e.tick();
+    e.hold(true);
+    for (0..4900) |_| _ = e.tick();
+    try std.testing.expectEqual(0, e.fx.repeat);
+    for (0..200) |_| _ = e.tick();
+    try std.testing.expect(e.fx.repeat != 0);
+    e.hold(false);
+    try std.testing.expectEqual(0, e.fx.repeat);
+    // A tap that ends before the step never engages.
+    e.hold(true);
+    e.hold(false);
+    for (0..12000) |_| _ = e.tick();
+    try std.testing.expectEqual(0, e.fx.repeat);
+}
+test "knobs drag, scroll and reset as single undo steps, and menus choose directly" {
+    const s = try Session.open(0);
+    defer s.close();
+    const ui = s.ui;
+    const p = s.p;
+    ui.press(p, 206, 416, false);
+    ui.move(p, 206, 380);
+    const coarse = s.get(.size) - 60;
+    ui.finish(p);
+    ui.double = true;
+    ui.press(p, 206, 416, false);
+    try std.testing.expectEqual(60, s.get(.size));
+    ui.press(p, 206, 416, false);
+    ui.shift = true;
+    ui.move(p, 206, 380);
+    ui.shift = false;
+    ui.finish(p);
+    try std.testing.expect(coarse > 15 and s.get(.size) > 60 and s.get(.size) - 60 < 8);
+    ui.press(p, 206, 416, true);
+    const count = p.history.cursor;
+    for (0..5) |_| ui.scroll(p, 206, 416, 2);
+    try std.testing.expectEqual(70, s.get(.size));
+    try std.testing.expect(ui.key(p, 124, true) == true);
+    try std.testing.expectEqual(71, s.get(.size));
+    ui.press(p, 880, 25, false);
+    try std.testing.expectEqual(60, s.get(.size));
+    try std.testing.expectEqual(count, p.history.cursor);
+    // Grid on the rhythm loop panel: open, then take the last row.
+    ui.press(p, 690, 552, false);
+    try std.testing.expectEqual(2, s.get(.grid));
+    const m = ui.menu.?;
+    ui.press(p, m.x + 5, m.y + 3 * 24 + 5, false);
+    try std.testing.expectEqual(3, s.get(.grid));
+    // Clicking away from a menu closes it and touches nothing else.
+    ui.press(p, 690, 552, false);
+    const before = p.capture();
+    ui.press(p, 1066, 25, false);
+    try std.testing.expect(ui.menu == null);
+    try std.testing.expectEqualDeep(before, p.capture());
+}
+test "note strip keeps eight notes, gate steps enable the VCA, unused chops return to drums" {
+    const s = try Session.open(1);
+    defer s.close();
+    const p = s.p;
+    p.edit.pattern.keys = 0;
+    for (0..9) |i| s.ui.press(p, @intCast(77 + i * 860 / 29), 285, false);
+    try std.testing.expectEqual(0b111111110, p.edit.pattern.keys);
+    try std.testing.expect(p.key.load(.monotonic) != 0);
+    try std.testing.expectEqual(0, s.get(.vca));
+    s.ui.press(p, 384, 672, false);
+    try std.testing.expectEqual(1, s.get(.vca));
+    try std.testing.expectEqual(1, p.edit.pattern.gate[1]);
+    s.ui.press(p, 90, 660, false);
+    s.ui.press(p, 230, 692, false);
+    for (p.edit.pattern.pads, 0..) |pad, i| {
+        const used = std.mem.findNone(u8, &pad.steps, &.{0}) != null;
+        try std.testing.expectEqual(if (used) 17 else i, pad.sound);
+    }
+    // Quarters fills the row, then clears it.
+    for ([_]u8{ 1, 0 }) |want| {
+        s.ui.press(p, 490, 576, false);
+        for (0..4) |i| try std.testing.expectEqual(want, @min(1, p.edit.pattern.pads[s.ui.selected].steps[i * 4]));
+    }
+    s.ui.shift = true;
+    s.ui.press(p, 384, 490, false);
+    try std.testing.expectEqual(2, p.edit.pattern.pads[0].steps[1]);
+}
+test "shortcuts leave the space bar to the host" {
+    const s = try Session.open(0);
+    defer s.close();
+    try std.testing.expect(!s.ui.key(s.p, 49, true));
+    try std.testing.expect(!s.ui.key(s.p, 124, true));
+    for ([_]u16{ 35, 36, 3 }, [_]ctrl.Id{ .cloud, .beats, .freeze }) |code, id| {
+        try std.testing.expect(s.ui.key(s.p, code, true));
+        try std.testing.expectEqual(1, s.get(id));
+    }
+    s.ui.shift = true;
+    try std.testing.expect(s.ui.key(s.p, 19, true));
+    s.ui.shift = false;
+    try std.testing.expectEqual(2, s.p.bank.used);
+    s.p.put(@backingInt(ctrl.Id.spray), 99);
+    try std.testing.expect(s.ui.key(s.p, 19, true));
+    try std.testing.expectEqual(15, s.get(.spray));
+    s.ui.tab = 1;
+    const before = s.get(.freeze);
+    try std.testing.expect(s.ui.key(s.p, 3, true)); // F is pad 8 here
+    try std.testing.expectEqual(before, s.get(.freeze));
+}
+test "chords are named from their lowest note and stay inside the strip" {
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("Em7", project.chordName(project.chord(7, 0, true), 0, 4, &buf));
+    try std.testing.expectEqualStrings("C", project.chordName(project.chord(7, 5, false), 0, 4, &buf));
+    try std.testing.expectEqualStrings("Bdim", project.chordName(project.chord(7, 4, false), 0, 4, &buf));
+    try std.testing.expectEqualStrings("", project.chordName(0, 0, 4, &buf));
+    var r = Engine.Random{};
+    for ([_]usize{ 5, 7 }) |n| for (0..500) |_| {
+        const limit = @as(u32, 1) << @intCast(4 * n + 1);
+        const chord = project.randomChord(n, &r);
+        try std.testing.expect(chord < limit and @popCount(chord) >= 2);
+        for (project.progression(n, &r)) |mask| try std.testing.expect(mask < limit and @popCount(mask) >= 3);
+    };
+}
+test {
+    _ = @import("font.zig");
+    _ = @import("screen.zig");
 }

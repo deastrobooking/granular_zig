@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
     const preview_run = b.addRunArtifact(preview);
     const screen = preview_run.addOutputFileArg("Grain.bmp");
     preview_run.addPassthruArgs();
-    b.step("preview", "Render the editor to zig-out/Grain.bmp with an optional tab number (0-5)").dependOn(&b.addInstallFile(screen, "Grain.bmp").step);
+    b.step("preview", "Render the editor to zig-out/Grain.bmp with an optional tab number (0-8). Add the word live to show it playing").dependOn(&b.addInstallFile(screen, "Grain.bmp").step);
 
     const test_step = b.step("test", "Test CLAP and VST3 processing");
     for ([_]*std.Build.Module{ clap, vst3 }) |module| {
@@ -47,6 +47,10 @@ fn bundle(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     if (vst) {
         const license = b.addInstallFile(b.path("docs/VST3-LICENSE.txt"), dir ++ "/Contents/Resources/VST3-LICENSE.txt");
         install.step.dependOn(&license.step);
+    }
+    if (vst or os == .macos) {
+        const fonts = b.addInstallFile(b.path("docs/FONT-LICENSE.txt"), dir ++ "/Contents/Resources/FONT-LICENSE.txt");
+        install.step.dependOn(&fonts.step);
     }
     if (os == .macos) {
         if (sdk) |root| {

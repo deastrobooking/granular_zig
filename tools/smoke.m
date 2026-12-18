@@ -3,6 +3,7 @@
 #include <clap/clap.h>
 #include <assert.h>
 #include <dlfcn.h>
+#import <objc/runtime.h>
 // Optional file argument exercises AppKit drop handling and the import confirmation.
 @interface DropInfo : NSObject
 @property(nonatomic,strong) NSPasteboard *draggingPasteboard;
@@ -17,6 +18,40 @@ static void clickView(NSView *view, NSPoint local) {
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:1 clickCount:1 pressure:1];
     [view mouseDown:event];
     [view mouseUp:event];
+}
+// Share codes use a private pasteboard here, so the user's clipboard stays as it was.
+static NSPasteboard *board;
+static id privateBoard(id self, SEL cmd) {return board;}
+static void scrollView(NSView *view, NSPoint local, int lines) {
+    if (!view.isFlipped) local.y = NSHeight(view.bounds) - local.y;
+    NSPoint want = [view convertPoint:local toView:nil];
+    CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, lines);
+    CGEventSetLocation(raw, CGPointZero);
+    NSPoint zero = [NSEvent eventWithCGEvent:raw].locationInWindow;
+    CGEventSetLocation(raw, CGPointMake(want.x - zero.x, zero.y - want.y));
+    NSEvent *event = [NSEvent eventWithCGEvent:raw];
+    assert(fabs(event.locationInWindow.x - want.x) < 1 && fabs(event.locationInWindow.y - want.y) < 1);
+    [view scrollWheel:event];
+    CFRelease(raw);
+}
+static void typeKey(NSView *view, unsigned short code, NSString *text) {
+    for (int up = 0; up < 2; ++up) {
+        NSEvent *event = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:text
+            charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
+        if (up) [view keyUp:event]; else [view keyDown:event];
+    }
+}
+static double param(const clap_plugin_t *p, const char *name) {
+    const clap_plugin_params_t *params=p->get_extension(p,CLAP_EXT_PARAMS);
+    for (uint32_t i=0;i<params->count(p);++i) {
+        clap_param_info_t info;
+        double v=0;
+        assert(params->get_info(p,i,&info));
+        if (!strcasecmp(info.name,name)) {assert(params->get_value(p,info.id,&v)); return v;}
+    }
+    fprintf(stderr,"no parameter named %s\n",name);
+    abort();
 }
 static void ignore(const clap_host_t *h) {}
 static const void *ext(const clap_host_t *h, const char *name) {return NULL;}
@@ -33,6 +68,8 @@ int main(int argc, const char **argv) {
  @autoreleasepool {
     assert(argc==2 || argc==3);
     [NSApplication sharedApplication];
+    board=[NSPasteboard pasteboardWithUniqueName];
+    method_setImplementation(class_getClassMethod([NSPasteboard class],@selector(generalPasteboard)),(IMP)privateBoard);
     void *lib=dlopen(argv[1],RTLD_LOCAL|RTLD_NOW);
     if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
     const clap_plugin_entry_t *entry=dlsym(lib,"clap_entry");
@@ -42,7 +79,7 @@ int main(int argc, const char **argv) {
     const clap_plugin_t *p=factory->create_plugin(factory,&h,"com.deastrobooking.grain");
     assert(p && p->init(p) && p->activate(p,44100,1,4096));
     const clap_plugin_gui_t *gui=p->get_extension(p,CLAP_EXT_GUI);
-    NSView *parent=[[NSView alloc] initWithFrame:NSMakeRect(0,0,1000,744)];
+    NSView *parent=[[NSView alloc] initWithFrame:NSMakeRect(0,0,1120,780)];
     clap_window_t win={.api=CLAP_WINDOW_API_COCOA,.cocoa=(__bridge void*)parent};
     for(int i=0;i<2;++i){
         assert(gui->create(p,win.api,false) && gui->set_parent(p,&win) && gui->show(p));
@@ -57,11 +94,30 @@ int main(int argc, const char **argv) {
             const clap_plugin_params_t *params=p->get_extension(p,CLAP_EXT_PARAMS);
             double source=-1;
             assert(params->get_value(p,5,&source) && source==0);
-            clickView(view,NSMakePoint(760,714));
+            clickView(view,NSMakePoint(910,765));
             assert(params->get_value(p,5,&source) && source==6);
-            clickView(view,NSMakePoint(560,714));
+            clickView(view,NSMakePoint(887,25));
             assert(params->get_value(p,5,&source) && source==0);
             [drop.draggingPasteboard releaseGlobally];
+        }
+        if (i==0) {
+            NSView *view=parent.subviews.firstObject;
+            double size=param(p,"Grain size"), cloud=param(p,"Cloud");
+            clickView(view,NSMakePoint(667,324)); // Bank
+            clickView(view,NSMakePoint(836,398)); // Copy setup
+            assert([[board stringForType:NSPasteboardTypeString] hasPrefix:@"GRAIN3:"]);
+            clickView(view,NSMakePoint(50,324)); // Cloud
+            scrollView(view,NSMakePoint(206,416),5);
+            assert(param(p,"Grain size")>size);
+            typeKey(view,35,@"p");
+            assert(param(p,"Cloud")==1-cloud);
+            clickView(view,NSMakePoint(667,324));
+            clickView(view,NSMakePoint(1044,398)); // Paste code
+            assert(param(p,"Grain size")==size && param(p,"Cloud")==cloud);
+            [board clearContents];
+            clickView(view,NSMakePoint(1044,398));
+            assert(param(p,"Grain size")==size);
+            clickView(view,NSMakePoint(50,324));
         }
         uint32_t w=1250,height=0;
         assert(gui->adjust_size(p,&w,&height) && gui->set_size(p,w,height));
@@ -88,6 +144,7 @@ int main(int argc, const char **argv) {
     p->deactivate(p);
     p->destroy(p);
     entry->deinit();
+    [board releaseGlobally];
     printf("CLAP editor and stereo output passed, energy %.3f\n",energy);
  }
 }

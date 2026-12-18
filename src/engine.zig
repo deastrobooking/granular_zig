@@ -75,6 +75,10 @@ const Voice = struct {
     drum: bool = false,
 
     pan_pos: f32 = 0,
+    // For the editor: how the grain was drawn from the source.
+    semis: i8 = 0,
+    tap: bool = false,
+    pan: f32 = 0,
     fn fade(v: *Voice, n: usize) void {
         v.len = @min(v.len, v.age + n);
         v.release = 1 / fl(n);
@@ -104,7 +108,7 @@ const Voice = struct {
 fn stereo(p: f32, amp: f32) Pair {
     return Pair{ @sqrt(1 - p), @sqrt(1 + p) } * both(amp);
 }
-const Lfo = struct { phase: f32 = 0, prev: f32 = 0, hold: f32 = 0, cycles: usize = 0 };
+const Lfo = struct { phase: f32 = 0, prev: f32 = 0, hold: f32 = 0, cycles: usize = 0, value: f32 = 0 };
 const Envelope = struct {
     value: f32 = 0,
     age: usize = 0,
@@ -126,7 +130,32 @@ pub const Status = struct {
     peak: std.atomic.Value(u32) = .init(0),
     tempo: std.atomic.Value(u32) = .init(118),
     offset: std.atomic.Value(u32) = .init(0),
-    dots: [64]std.atomic.Value(u32) = @splat(.init(0)),
+    dots: [64]std.atomic.Value(u64) = @splat(.init(0)),
+    // Masks the editor clears once shown: pads that fired, scale degrees that grains used.
+    hits: std.atomic.Value(u32) = .init(0),
+    used: std.atomic.Value(u32) = .init(0),
+    // LFO 1, LFO 2, envelope, random and step CV in thousandths, then each LFO's phase.
+    sources: [5]std.atomic.Value(i32) = @splat(.init(0)),
+    phases: [2]std.atomic.Value(u32) = @splat(.init(0)),
+    cv: std.atomic.Value(u32) = .init(0),
+    gate: std.atomic.Value(u32) = .init(1000),
+    // Seconds until the next automatic chord, 0 while chords are held.
+    chord: std.atomic.Value(u32) = .init(0),
+    // The clock is past the middle of the current step.
+    late: std.atomic.Value(bool) = .init(false),
+    repeating: std.atomic.Value(bool) = .init(false),
+};
+/// One grain as the editor draws it, packed so that the audio thread publishes it in a single store.
+pub const Dot = packed struct(u64) {
+    pos: u14 = 0,
+    height: u8 = 0,
+    life: u8 = 0,
+    semis: i8 = 0,
+    pan: i8 = 0,
+    reverse: bool = false,
+    tap: bool = false,
+    live: bool = false,
+    unused: u15 = 0,
 };
 rate: f32 = 44100,
 fx: Fx = .{},
@@ -168,6 +197,13 @@ trigWait: usize = 0,
 interval: usize = 0,
 repeat: bool = false,
 manual: bool = false,
+armed: bool = false,
+// A pad played live just ahead of its recorded step. Holds step + 1 so the step does not sound twice.
+skip: [16]u8 = @splat(0),
+tap: bool = false,
+hits: u32 = 0,
+used: u32 = 0,
+cv_step: usize = 0,
 ticks: u32 = 0,
 peak: f32 = 0,
 pub fn init(e: *Engine, rate: f32) !void {
@@ -239,6 +275,7 @@ fn pickKey(e: *Engine, r: *Random) Note {
     var bits = e.mask();
     if (bits == 0) return .{};
     for (0..r.pick(@popCount(bits))) |_| bits &= bits - 1;
+    e.used |= @as(u32, 1) << @intCast(@ctz(bits));
     return .{ .key = @intCast(project.midi(e.val(.scale), e.val(.root), @ctz(bits))) };
 }
 fn snapped(e: *Engine, pitch: f32) f32 {
@@ -286,7 +323,8 @@ fn grain(e: *Engine, r: *Random, key: ?Note, offset: f32, amp: f32, wait: usize,
     const a = @max(0.02, e.amt(.fade_in, 8));
     const b = @max(0.02, e.amt(.fade_out, 8));
     const norm = @max(1, a + b) / fl(len);
-    e.add(.{ .data = data, .pos = if (rev) start + span else start, .inc = if (rev) -inc else inc, .wait = wait, .len = len, .gain = stereo(r.bipolar() * e.amt(.width, 5), gain), .attack = norm / a, .release = norm / b, .note_id = k, .window = e.val(.window), .owner = if (e.val(.source) == 6) e.samples[16] else null, .pan_pos = position });
+    const pan = r.bipolar() * e.amt(.width, 5);
+    e.add(.{ .data = data, .pos = if (rev) start + span else start, .inc = if (rev) -inc else inc, .wait = wait, .len = len, .gain = stereo(pan, gain), .attack = norm / a, .release = norm / b, .note_id = k, .window = e.val(.window), .owner = if (e.val(.source) == 6) e.samples[16] else null, .pan_pos = position, .pan = pan, .tap = e.tap, .semis = @intFromFloat(clamp(semis, -96, 96)) });
 }
 pub fn note(e: *Engine, channel: i16, k: usize, velocity: f32, id: i32) void {
     if (k >= 128 or !std.math.isFinite(velocity)) return;
@@ -326,8 +364,12 @@ pub fn audition(e: *Engine, start: usize, end: u32) void {
     const inc = 44100 / e.rate;
     e.add(.{ .owner = if (e.val(.source) == 6) e.samples[16] else null, .data = data[start..end], .pos = 0, .inc = inc, .wait = 0, .len = idxRate(fl(end - start) / inc), .attack = 1 / (0.002 * e.rate), .release = 1 / (0.004 * e.rate), .gain = both(0.5), .choke = 3 });
 }
-pub fn burst(e: *Engine) void {
-    for (0..3 + e.val(.tap) * 22 / 100) |_| e.grain(&e.rng, null, 0, 0.65, e.rng.pick(idxRate(e.rate * 0.14)), 0.6 + e.rng.next() * 0.8);
+/// A key plays its own pitch. Without one, each grain picks a note from the chord.
+pub fn burst(e: *Engine, key: ?usize) void {
+    e.tap = true;
+    defer e.tap = false;
+    const k: ?Note = if (key) |n| .{ .key = @intCast(n) } else null;
+    for (0..3 + e.val(.tap) * 22 / 100) |_| e.grain(&e.rng, k, 0, 0.65, e.rng.pick(idxRate(e.rate * 0.14)), 0.6 + e.rng.next() * 0.8);
 }
 fn idxRate(x: f32) usize {
     return @max(1, @as(usize, @intFromFloat(x)));
@@ -336,9 +378,14 @@ pub fn pad(e: *Engine, i: usize, vel: f32, wait: usize, r: *Random) void {
     const p = e.bank.pattern.pads[i];
     if (p.mute != 0) return;
     const amp = vel * fl(p.level) * 0.01;
+    e.hits |= @as(u32, 1) << @intCast(i);
     if (p.sound == 15) {
         e.pad_cloud = true;
-        defer e.pad_cloud = false;
+        e.tap = true;
+        defer {
+            e.pad_cloud = false;
+            e.tap = false;
+        }
         const key = e.pickKey(r);
         for (0..3 + idx(p.decay) * 22 / 100) |_| e.grain(r, key, fl(p.pitch), amp, wait + r.pick(idxRate(e.rate * 0.14)), 0.6 + r.next() * 0.8);
         return;
@@ -366,7 +413,8 @@ pub fn transport(e: *Engine, playing: bool, bpm: f32, beats: ?f64) void {
             if (current % 2 == 1 and target - @floor(target) < e.pct(.swing) * 0.66) e.step = current;
             e.harmony(current);
             const cyc = if (e.on(.loop)) current % (16 * power(e.val(.length))) else current;
-            e.cv = fl(e.bank.pattern.cv[(cyc / clockDiv(e.val(.cv))) % 8]) * 0.01;
+            e.cv_step = (cyc / clockDiv(e.val(.cv))) % 8;
+            e.cv = fl(e.bank.pattern.cv[e.cv_step]) * 0.01;
             if (e.on(.stretch) and e.on(.fit) and !e.on(.freeze)) e.scan = @mod(target / fl(16 * power(e.val(.fit) - 1)), 1);
             e.ticks = 0;
             for (e.voices[0..e.n]) |*voice| if (voice.wait > 0) {
@@ -396,7 +444,9 @@ pub fn clock(e: *Engine) void {
         if (!seq) for (e.voices[0..e.n]) |*voice| if (voice.wait > 0) {
             voice.len = 0;
         };
-        if (!e.manual) e.fx.engage(0);
+        if (!e.manual) e.fx.engage(0) else if (e.armed) e.fx.engage(e.repeatLen());
+        e.armed = false;
+        e.skip = @splat(0);
         e.repeat = false;
     }
     if (!e.on(.lock)) e.bar = -1;
@@ -420,10 +470,11 @@ fn repeatLen(e: *Engine) usize {
     return idxRate(e.stepFrames() * 4 / fl(power(e.val(.stutter))));
 }
 pub fn hold(e: *Engine, want: bool) void {
-    if (want != e.manual) {
-        e.manual = want;
-        e.fx.engage(if (want or e.repeat) e.repeatLen() else 0);
-    }
+    if (want == e.manual) return;
+    e.manual = want;
+    // While the clock runs, a held repeat waits for the next sixteenth.
+    e.armed = want and e.seq;
+    if (!e.armed) e.fx.engage(if (want or e.repeat) e.repeatLen() else 0);
 }
 fn advance(e: *Engine) void {
     const s = e.step % 16;
@@ -447,7 +498,10 @@ fn advance(e: *Engine) void {
         e.trigWait = 0;
     }
     if (cyc % clockDiv(e.val(.random)) == 0) e.target = r.bipolar();
-    e.cv = fl(pat.cv[(cyc / clockDiv(e.val(.cv))) % 8]) * 0.01;
+    e.cv_step = (cyc / clockDiv(e.val(.cv))) % 8;
+    e.cv = fl(pat.cv[e.cv_step]) * 0.01;
+    if (e.armed) e.fx.engage(e.repeatLen());
+    e.armed = false;
     const want = pat.repeat[s] != 0;
     if (!e.manual and (want != e.repeat or (want and e.on(.retrigger)))) e.fx.engage(if (want) e.repeatLen() else 0);
     e.repeat = want;
@@ -473,9 +527,13 @@ fn advance(e: *Engine) void {
     defer e.sequencing = false;
     if (e.on(.beats) and !e.on(.pad_mute)) for (pat.pads, 0..) |p, i| {
         const hit = p.steps[s];
+        if (e.skip[i] == s + 1) {
+            e.skip[i] = 0;
+            continue;
+        }
         if (hit == 0) continue;
         const n = p.rat[s];
-        for (0..n) |k| e.pad(i, if (k > 0) 0.6 else if (hit == 2) 1 else 0.7, @intFromFloat(fl(k) * dur / fl(n)), r);
+        for (0..n) |k| e.pad(i, @as(f32, if (hit == 2) 1 else 0.7) * @as(f32, if (k > 0) 0.78 else 1), @intFromFloat(fl(k) * dur / fl(n)), r);
     };
     e.step += 1;
 }
@@ -515,6 +573,7 @@ fn update(e: *Engine) void {
             4 => l.hold,
             else => l.prev + (l.hold - l.prev) * (1 - @exp(-3 * x)),
         };
+        e.lfo[i].value = src[i];
         e.mod[e.val(if (i == 0) .target1 else .target2)] += src[i] * e.pct(if (i == 0) .depth1 else .depth2);
     }
     const pat = &e.bank.pattern;
@@ -535,16 +594,20 @@ fn update(e: *Engine) void {
         const every = e.val(.chord);
         if (every != 0 and e.age >= idxRate(e.rate * 10) * power(every - 1)) {
             e.age = 0;
-            e.keys = project.chord(n, e.rng.pick(n), e.rng.next() < 0.7);
+            e.keys = project.randomChord(n, &e.rng);
         }
         if (e.drift >= idxRate(e.rate * 8)) {
             e.drift = 0;
             if (e.keys != 0 and e.rng.next() < 0.9 * e.pct(.drift)) {
                 var bits = e.keys;
                 for (0..e.rng.pick(@popCount(bits))) |_| bits &= bits - 1;
-                const k = @ctz(bits);
-                e.keys ^= @as(u32, 1) << @intCast(k);
-                e.keys |= @as(u32, 1) << @intCast((idx(k) + n * 4 + 2 * e.rng.pick(2)) % (n * 4 + 1));
+                const from: i32 = @ctz(bits);
+                const octave: i32 = @intCast(n);
+                const to = from + ([_]i32{ 1, -1, 2, -2, octave, -octave })[e.rng.pick(6)];
+                if (to >= 0 and to <= 4 * octave and e.keys & (@as(u32, 1) << @intCast(to)) == 0) {
+                    e.keys ^= @as(u32, 1) << @intCast(from);
+                    e.keys |= @as(u32, 1) << @intCast(to);
+                }
             }
         }
     }
@@ -619,5 +682,27 @@ pub fn report(e: *Engine, s: *Status) void {
     s.peak.store(@intFromFloat(e.peak * 100), .monotonic);
     e.peak *= 0.96;
     s.tempo.store(@intFromFloat(@round(e.tempo)), .monotonic);
-    for (&s.dots, 0..) |*dot, i| dot.store(if (i < e.n and !e.voices[i].drum) 1 + @as(u32, @intFromFloat(e.voices[i].pan_pos * 10000)) else 0, .monotonic);
+    _ = s.hits.fetchOr(e.hits, .monotonic);
+    _ = s.used.fetchOr(e.used, .monotonic);
+    e.hits = 0;
+    e.used = 0;
+    for (&s.sources, [_]f32{ e.lfo[0].value, e.lfo[1].value, e.env.value, e.rnd, e.cv }) |*out, v| out.store(@intFromFloat(v * 1000), .monotonic);
+    for (&s.phases, e.lfo) |*out, l| out.store(@intFromFloat(l.phase * 1000), .monotonic);
+    s.cv.store(@intCast(e.cv_step), .monotonic);
+    s.gate.store(if (e.seq and e.on(.vca)) @intFromFloat(unit(e.env.value) * 1000) else 1000, .monotonic);
+    const every = e.val(.chord);
+    s.chord.store(if (e.run and !e.on(.lock) and every != 0) @intFromFloat(@ceil(fl(idxRate(e.rate * 10) * power(every - 1) -| e.age) / e.rate)) else 0, .monotonic);
+    s.late.store(e.seq and e.step > 0 and e.phase - @as(f64, @floatFromInt(e.step - 1)) > 0.5, .monotonic);
+    s.repeating.store(e.fx.repeat != 0 and e.fx.record == 0, .monotonic);
+    var n: usize = 0;
+    for (e.voices[0..e.n]) |v| {
+        if (v.drum or v.wait != 0 or v.age >= v.len or v.choke == 3) continue;
+        if (n == s.dots.len) break;
+        // Hash the position so that a grain keeps its height as voices move in the pool.
+        const hash = @as(u32, @intFromFloat(v.pan_pos * 1000000)) *% 2654435761;
+        const dot = Dot{ .live = true, .pos = @intFromFloat(clamp(v.pan_pos, 0, 1) * 10000), .height = @truncate(hash >> 24), .life = @intFromFloat(255 * fl(v.len - v.age) / fl(v.len)), .semis = v.semis, .pan = @intFromFloat(clamp(v.pan, -1, 1) * 100), .reverse = v.inc < 0, .tap = v.tap };
+        s.dots[n].store(@bitCast(dot), .monotonic);
+        n += 1;
+    }
+    for (s.dots[n..]) |*dot| dot.store(0, .monotonic);
 }

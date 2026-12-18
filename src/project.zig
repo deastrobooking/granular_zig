@@ -26,6 +26,55 @@ pub fn chord(n: usize, r: usize, extra: bool) u32 {
     for (0..@as(usize, if (extra) 4 else 3)) |i| mask |= @as(u32, 1) << @intCast(n + r % n + step * i);
     return mask;
 }
+/// A loose chord for "new chord": a triad on a likely degree, often with one or two colour notes.
+pub fn randomChord(n: usize, r: anytype) u32 {
+    const seven = n == 7;
+    const roots: []const usize = if (seven) &.{ 0, 0, 0, 1, 3, 5, 6, 4 } else &.{ 0, 0, 1, 3 };
+    const step: usize = if (seven) 2 else 1;
+    const root = roots[r.pick(roots.len)] + n * (if (r.next() < 0.3) @as(usize, 2) else 1);
+    var degrees = [_]usize{ root, root + step, root + 2 * step, root, root };
+    if (r.next() < 0.7) degrees[3] = root + if (seven) ([_]usize{ 6, 1, 8, 7 })[r.pick(4)] else ([_]usize{ 3, n + 1, n })[r.pick(3)];
+    if (r.next() < 0.35) degrees[4] = root + n + ([_]usize{ 2 * step, step, 1 })[r.pick(3)];
+    if (r.next() < 0.4) degrees[0] -= n;
+    return degreeMask(n, &degrees);
+}
+fn degreeMask(n: usize, degrees: []const usize) u32 {
+    var mask: u32 = 0;
+    for (degrees) |d| if (d <= 4 * n) {
+        mask |= @as(u32, 1) << @intCast(d);
+    };
+    return mask;
+}
+/// Eight chords following a progression that suits the scale.
+pub fn progression(n: usize, r: anytype) [8]u32 {
+    const long = [_][8]u8{ .{ 0, 0, 5, 5, 3, 3, 4, 4 }, .{ 0, 5, 3, 4, 0, 5, 3, 6 }, .{ 0, 1, 0, 6, 5, 6, 1, 0 }, .{ 0, 3, 0, 4, 5, 3, 1, 0 }, .{ 0, 6, 5, 6, 0, 6, 5, 4 }, .{ 0, 0, 1, 1, 5, 5, 6, 6 } };
+    const short = [_][8]u8{ .{ 0, 0, 3, 3, 1, 1, 4, 0 }, .{ 0, 1, 3, 1, 0, 4, 3, 1 }, .{ 0, 2, 0, 3, 1, 3, 4, 0 } };
+    const roots = if (n == 7) long[r.pick(long.len)] else short[r.pick(short.len)];
+    const step: usize = if (n == 7) 2 else 1;
+    var out: [8]u32 = undefined;
+    for (&out, roots) |*mask, degree| {
+        const root = degree % n + n;
+        var degrees = [_]usize{ root, root + step, root + 2 * step, root };
+        if (r.next() < 0.6) degrees[3] = root + if (n == 7) @as(usize, 6) else 3;
+        if (r.next() < 0.3) degrees[0] -= n;
+        mask.* = degreeMask(n, &degrees);
+    }
+    return out;
+}
+/// Names the chord from its lowest note, for example "Em7". Empty when no notes are held.
+pub fn chordName(mask: u32, scale: usize, root: usize, buf: []u8) []const u8 {
+    if (mask == 0) return "";
+    const base = midi(scale, root, @ctz(mask));
+    var has: [12]bool = @splat(false);
+    for (0..32) |d| if (mask & (@as(u32, 1) << @intCast(d)) != 0) {
+        has[(midi(scale, root, d) - base) % 12] = true;
+    };
+    const minor = has[3];
+    const major = !minor and has[4];
+    const quality: []const u8 = if (minor) if (has[6] and !has[7]) "dim" else "m" else if (major) if (has[8] and !has[7]) "+" else "" else if (has[2]) "sus2" else if (has[5]) "sus4" else "5";
+    const seventh: []const u8 = if (has[10]) "7" else if (has[11]) "maj7" else "";
+    return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ ctrl.notes[base % 12], quality, seventh }) catch "";
+}
 // All disk fields have fixed widths. Audio is 44.1 kHz signed stereo PCM.
 pub const Pad = extern struct {
     sound: u8, // 0..14 kit, 15 cloud, 16 user sample, 17 choked slice

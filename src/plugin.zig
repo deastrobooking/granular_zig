@@ -36,6 +36,12 @@ pub const Instance = struct {
     preview: Atomic(u64) = .init(0),
     preview_step: Atomic(u8) = .init(16),
     pads: Atomic(u32) = .init(0),
+    // Velocity in percent for each bit of pads.
+    velocity: [16]Atomic(u8) = @splat(.init(100)),
+    // Step + 1 of a hit recorded ahead of the clock.
+    skip: [16]Atomic(u8) = @splat(.init(0)),
+    // MIDI note of a key tapped on the note strip.
+    key: Atomic(u8) = .init(0),
     hold: Atomic(bool) = .init(false),
     recall: Atomic(bool) = .init(false),
     pub fn clearSlot(self: *Instance, i: usize) void {
@@ -74,6 +80,8 @@ pub const Instance = struct {
             patch.extra.cuts = self.edit.extra.cuts;
             for (&patch.pattern.pads, self.edit.pattern.pads) |*pad, current| pad.sound = current.sound;
         }
+        // Output level and bypass belong to the mix, so a slot never changes them.
+        for ([_]controls.Id{ .master, .bypass }) |id| patch.values[@backingInt(id)] = self.get(@backingInt(id));
         self.restore(&patch);
     }
     pub fn get(self: *Instance, id: usize) i32 {
@@ -169,12 +177,18 @@ pub const Instance = struct {
         if (transport) |t| syncEngine(e, t) else e.transport(true, 0, null);
         if (frames > 0) {
             const pressed = self.pads.swap(0, .acq_rel);
-            for (0..16) |i| if (pressed & (@as(u32, 1) << @intCast(i)) != 0) e.pad(i, 1, 0, &e.rng);
-            if (pressed & 65536 != 0) e.burst();
+            for (0..16) |i| if (pressed & (@as(u32, 1) << @intCast(i)) != 0) e.pad(i, @as(f32, @floatFromInt(self.velocity[i].load(.monotonic))) * 0.01, 0, &e.rng);
+            for (&e.skip, &self.skip) |*to, *from| {
+                const step = from.swap(0, .acq_rel);
+                if (step != 0) to.* = step;
+            }
+            if (pressed & 65536 != 0) e.burst(null);
+            const key = self.key.swap(0, .acq_rel);
+            if (key != 0) e.burst(key);
             const step = self.preview_step.swap(16, .acq_rel);
             if (step < 16) {
                 e.lock = e.bank.extra.locks[step];
-                e.burst();
+                e.burst(null);
                 e.lock = .{};
             }
             const range = self.preview.swap(0, .acq_rel);
@@ -207,7 +221,7 @@ pub const descriptor = c.Descriptor{
     .id = "com.deastrobooking.grain",
     .name = "Grain",
     .vendor = "ECOSYSTEM",
-    .version = "0.2.0",
+    .version = "0.3.0",
     .description = "Granular cloud synth and beats",
     .features = &.{ "instrument", "synthesizer", "sampler", "stereo", null },
 };
