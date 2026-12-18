@@ -18,5 +18,5 @@ for format in clap vst3; do
     lipo -info "$dest/$bin"
 done
 cp README.md LICENSE "$dest/"
-cp docs/Grain.png docs/VST3-LICENSE.txt "$dest/docs/"
+cp docs/Grain.png docs/Slices.png docs/feature-roadmap.md docs/feature-upgrades.csv docs/VST3-LICENSE.txt "$dest/docs/"
 ditto -c -k --norsrc "$dest" zig-out/Grain-macOS-universal.zip

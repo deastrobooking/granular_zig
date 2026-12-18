@@ -46,7 +46,21 @@ pub const Random = struct {
         return r.next() * 2 - 1;
     }
 };
+const Note = struct {
+    channel: i16 = -1,
+    key: i16 = 60,
+    id: i32 = -1,
+    velocity: f32 = 1,
+    fn matches(n: Note, ch: i16, k: i16, id: i32) bool {
+        return n.channel >= 0 and (ch == -1 or ch == n.channel) and (k == -1 or k == n.key) and (id == -1 or id == n.id);
+    }
+};
 const Voice = struct {
+    owner: ?*project.Sample = null,
+    note_id: Note = .{},
+    window: usize = 0,
+    sequenced: bool = false,
+    pad_cloud: bool = false,
     data: project.Frames,
     pos: f64,
     inc: f64,
@@ -59,7 +73,7 @@ const Voice = struct {
     send: f32 = 0,
     choke: u8 = 0,
     drum: bool = false,
-    key: usize = 128,
+
     pan_pos: f32 = 0,
     fn fade(v: *Voice, n: usize) void {
         v.len = @min(v.len, v.age + n);
@@ -79,7 +93,12 @@ const Voice = struct {
         const u = @min(1, fl(v.age) * v.attack, fl(v.len - v.age) * v.release);
         v.age += 1;
         v.pos += v.inc;
-        return z * v.gain * both(u * u * (3 - 2 * u) / 32768);
+        const gain = switch (v.window) {
+            1 => u,
+            2 => 0.5 - 0.5 * @cos(std.math.pi * u),
+            else => u * u * (3 - 2 * u),
+        };
+        return z * v.gain * both(gain / 32768);
     }
 };
 fn stereo(p: f32, amp: f32) Pair {
@@ -117,8 +136,11 @@ samples: [17]?*project.Sample = @splat(null),
 voices: [192]Voice = undefined,
 n: usize = 0,
 rng: Random = .{},
-notes: [128]f32 = @splat(0),
-ids: [128]i32 = @splat(-1),
+notes: [128]Note = undefined,
+lock: project.Lock = .{},
+sequencing: bool = false,
+pad_cloud: bool = false,
+pad_note: Note = .{},
 held: usize = 0,
 scan: f64 = 0,
 next: f32 = 0,
@@ -154,7 +176,17 @@ pub fn init(e: *Engine, rate: f32) !void {
 }
 pub fn begin(e: *Engine, bank: *const project.Snapshot, values: ctrl.Values) void {
     for (e.samples, bank.samples) |a, b| if (a != b) {
-        e.n = 0;
+        var i: usize = 0;
+        while (i < e.n) {
+            if (e.voices[i].owner) |owner| {
+                if (std.mem.findScalar(?*project.Sample, &bank.samples, owner) == null) {
+                    e.n -= 1;
+                    e.voices[i] = e.voices[e.n];
+                    continue;
+                }
+            }
+            i += 1;
+        }
         break;
     };
     e.samples = bank.samples;
@@ -182,7 +214,11 @@ fn amt(e: *const Engine, id: Id, i: usize) f32 {
 fn pos(e: *const Engine) f32 {
     return @floatCast(@mod(e.scan + e.pct(.position) + e.freeze * 0.5, 1));
 }
-fn add(e: *Engine, v: Voice) void {
+fn add(e: *Engine, input: Voice) void {
+    var v = input;
+    v.sequenced = e.sequencing;
+    v.pad_cloud = e.pad_cloud;
+    if (e.pad_note.channel >= 0) v.note_id = e.pad_note;
     if (e.n == e.voices.len) {
         var first: usize = 0;
         for (e.voices, 0..) |old, i| if (old.age > e.voices[first].age) {
@@ -198,59 +234,97 @@ fn mask(e: *Engine) u32 {
     const k = if (e.bar >= 0) e.bank.pattern.prog[idx(e.bar)] else e.keys;
     return k & ((@as(u32, 1) << @intCast(project.scales[e.val(.scale)].len * 4 + 1)) - 1);
 }
-fn pickKey(e: *Engine, r: *Random) usize {
-    if (e.held > 0) {
-        var j = r.pick(e.held);
-        for (e.notes, 0..) |v, i| if (v > 0) {
-            if (j == 0) return i;
-            j -= 1;
-        };
-    }
+fn pickKey(e: *Engine, r: *Random) Note {
+    if (e.held > 0) return e.notes[r.pick(e.held)];
     var bits = e.mask();
-    if (bits == 0) return 60;
+    if (bits == 0) return .{};
     for (0..r.pick(@popCount(bits))) |_| bits &= bits - 1;
-    return project.midi(e.val(.scale), e.val(.root), @ctz(bits));
+    return .{ .key = @intCast(project.midi(e.val(.scale), e.val(.root), @ctz(bits))) };
 }
-fn grain(e: *Engine, r: *Random, key: ?usize, offset: f32, amp: f32, wait: usize, scale: f32) void {
+fn snapped(e: *Engine, pitch: f32) f32 {
+    const chord = e.mask();
+    const n = project.scales[e.val(.scale)].len;
+    var best = pitch;
+    var distance: f32 = 1000;
+    for (0..4 * n + 1) |i| {
+        if (e.val(.quantize) == 2 and chord != 0 and chord & (@as(u32, 1) << @intCast(i)) == 0) continue;
+        const pc = fl(project.midi(e.val(.scale), e.val(.root), i)) - 60;
+        const candidate = pc + 12 * @round((pitch - pc) / 12);
+        if (@abs(candidate - pitch) < distance) {
+            best = candidate;
+            distance = @abs(candidate - pitch);
+        }
+    }
+    return best;
+}
+fn grain(e: *Engine, r: *Random, key: ?Note, offset: f32, amp: f32, wait: usize, scale: f32) void {
     const data = e.bank.texture(e.val(.source));
     if (data.len < 2) return;
-    const position = @mod(e.pos() + r.bipolar() * e.amt(.spray, 1) * 0.5, 1);
+    const position = if (e.lock.mask & 1 != 0) fl(e.lock.position) * 0.01 else @mod(e.pos() + r.bipolar() * e.amt(.spray, 1) * 0.5, 1);
     const k = key orelse e.pickKey(r);
-    const midi = e.notes[k] > 0;
+    const midi = k.channel >= 0;
     var semis = fl(e.p[@backingInt(Id.transpose)]) + offset + e.mod[4] * 12;
     if (midi or (!e.on(.mode) and (key != null or e.mask() != 0))) {
-        semis += fl(k) - 60;
-        if (r.next() < e.pct(.scatter)) semis += ([_]f32{ 12, -12, 24, 7 })[r.pick(4)];
-    } else semis += r.bipolar() * e.pct(.scatter) * 12;
-    const inc = @exp2(clamp(semis, -36, 36) / 12) * 44100 / e.rate;
-    const size = grainSize(e.amt(.size, 2)) * scale;
+        semis += fl(k.key) - 60;
+        if (r.next() < e.pct(.scatter)) {
+            semis += ([_]f32{ 12, -12, 24, 7 })[r.pick(4)];
+            if (e.on(.quantize)) semis = e.snapped(semis);
+        }
+    } else {
+        semis += r.bipolar() * e.pct(.scatter) * 12;
+        if (e.on(.quantize) and e.on(.scatter)) semis = e.snapped(semis);
+    }
+    if (e.lock.mask & 4 != 0) semis = fl(e.lock.pitch);
+    semis += 60 - fl(e.val(.sample_root)) + e.pct(.fine);
+    const inc = @exp2(clamp(semis, -96, 96) / 12) * 44100 / e.rate;
+    const size = if (e.lock.mask & 2 != 0) grainSize(fl(e.lock.size) * 0.01) else grainSize(e.amt(.size, 2)) * scale;
     const len = @max(1, @as(usize, @intFromFloat(@min(size * e.rate, fl(data.len) * 0.9 / inc))));
     const span = fl(len) * inc;
     const start = clamp(position * fl(data.len), 0, @max(0, fl(data.len) - span - 1));
-    const rev = r.next() < e.pct(.reverse);
-    const gain = amp * (if (midi) e.notes[k] else 1) * 0.68 / @sqrt(@max(1, density(e.pct(.density)) * grainSize(e.pct(.size)) * 0.7));
+    const rev = if (e.lock.mask & 8 != 0) e.lock.reverse != 0 else r.next() < e.pct(.reverse);
+    const gain = amp * k.velocity * 0.68 / @sqrt(@max(1, density(e.pct(.density)) * grainSize(e.pct(.size)) * 0.7));
     const a = @max(0.02, e.amt(.fade_in, 8));
     const b = @max(0.02, e.amt(.fade_out, 8));
     const norm = @max(1, a + b) / fl(len);
-    e.add(.{ .data = data, .pos = if (rev) start + span else start, .inc = if (rev) -inc else inc, .wait = wait, .len = len, .gain = stereo(r.bipolar() * e.amt(.width, 5), gain), .attack = norm / a, .release = norm / b, .key = if (midi) k else 128, .pan_pos = position });
+    e.add(.{ .data = data, .pos = if (rev) start + span else start, .inc = if (rev) -inc else inc, .wait = wait, .len = len, .gain = stereo(r.bipolar() * e.amt(.width, 5), gain), .attack = norm / a, .release = norm / b, .note_id = k, .window = e.val(.window), .owner = if (e.val(.source) == 6) e.samples[16] else null, .pan_pos = position });
 }
 pub fn note(e: *Engine, channel: i16, k: usize, velocity: f32, id: i32) void {
     if (k >= 128 or !std.math.isFinite(velocity)) return;
+    if (velocity <= 0) return e.release(channel, @intCast(k), id, false);
+    if (channel < 0 or channel >= 16) return;
+    const n = Note{ .key = @intCast(k), .channel = channel, .id = id, .velocity = unit(velocity) };
     if (channel == 9 and k >= 36 and k < 52) {
-        if (velocity > 0) e.pad(k - 36, unit(velocity), 0, &e.rng);
+        e.pad_note = n;
+        e.pad(k - 36, n.velocity, 0, &e.rng);
+        e.pad_note = .{};
         return;
     }
-    if (velocity > 0) {
-        if (e.notes[k] == 0) e.held += 1;
-        e.notes[k] = unit(velocity);
-        e.ids[k] = id;
-        e.grain(&e.rng, k, 0, 1, 0, 1);
-        e.next = 0.6 * e.rate / density(e.pct(.density));
-    } else if (e.notes[k] > 0 and (id < 0 or id == e.ids[k])) {
+    if (e.held == e.notes.len) return;
+    e.notes[e.held] = n;
+    e.held += 1;
+    e.grain(&e.rng, n, 0, 1, 0, 1);
+    e.next = 0.6 * e.rate / density(e.pct(.density));
+}
+pub fn release(e: *Engine, ch: i16, k: i16, id: i32, choke: bool) void {
+    var i: usize = 0;
+    while (i < e.held) {
+        if (!e.notes[i].matches(ch, k, id)) {
+            i += 1;
+            continue;
+        }
         e.held -= 1;
-        e.notes[k] = 0;
-        for (e.voices[0..e.n]) |*v| if (v.key == k) v.fade(@intFromFloat(0.025 * e.rate));
+        e.notes[i] = e.notes[e.held];
     }
+    for (e.voices[0..e.n]) |*v| {
+        if (!v.note_id.matches(ch, k, id)) continue;
+        if (choke) v.len = 0 else if (!v.drum and !v.pad_cloud) v.fade(idxRate(0.025 * e.rate));
+    }
+}
+pub fn audition(e: *Engine, start: usize, end: u32) void {
+    const data = e.bank.texture(e.val(.source));
+    if (start >= end or end > data.len) return;
+    const inc = 44100 / e.rate;
+    e.add(.{ .owner = if (e.val(.source) == 6) e.samples[16] else null, .data = data[start..end], .pos = 0, .inc = inc, .wait = 0, .len = idxRate(fl(end - start) / inc), .attack = 1 / (0.002 * e.rate), .release = 1 / (0.004 * e.rate), .gain = both(0.5), .choke = 3 });
 }
 pub fn burst(e: *Engine) void {
     for (0..3 + e.val(.tap) * 22 / 100) |_| e.grain(&e.rng, null, 0, 0.65, e.rng.pick(idxRate(e.rate * 0.14)), 0.6 + e.rng.next() * 0.8);
@@ -263,15 +337,21 @@ pub fn pad(e: *Engine, i: usize, vel: f32, wait: usize, r: *Random) void {
     if (p.mute != 0) return;
     const amp = vel * fl(p.level) * 0.01;
     if (p.sound == 15) {
+        e.pad_cloud = true;
+        defer e.pad_cloud = false;
         const key = e.pickKey(r);
         for (0..3 + idx(p.decay) * 22 / 100) |_| e.grain(r, key, fl(p.pitch), amp, wait + r.pick(idxRate(e.rate * 0.14)), 0.6 + r.next() * 0.8);
         return;
     }
-    const data: project.Frames = if (p.sound >= 16) (e.samples[i] orelse return).pcm else project.factory[6 + p.sound];
+    const data = e.bank.padFrames(i);
+    if (data.len == 0) return;
+    const region = e.bank.extra.regions[i];
+    const rev = region.reverse != 0;
+    const fade = fl(region.fade) * 0.001 * e.rate;
     const choke: u8 = if (p.sound == 4 or p.sound == 5) 1 else if (p.sound == 17) 2 else 0;
     const inc = @exp2(fl(p.pitch) / 12) * 44100 / e.rate;
     const len = idxRate(fl(data.len) * fl(p.decay) * 0.01 / inc);
-    e.add(.{ .data = data, .pos = 0, .inc = inc, .wait = wait, .len = len, .attack = 1 / @max(1, 0.0005 * e.rate), .release = 1 / @max(1, if (p.decay < 100) fl(len) * 0.6 else 0.005 * e.rate), .gain = stereo(fl(p.pan) * 0.01, amp * 0.5), .drum = true, .send = fl(p.send) * 0.01, .choke = choke });
+    e.add(.{ .data = data, .owner = e.samples[i], .pos = if (rev) fl(data.len - 1) else 0, .inc = if (rev) -inc else inc, .wait = wait, .len = len, .attack = 1 / @max(1, fade, 0.0005 * e.rate), .release = 1 / @max(1, fade, if (p.decay < 100) fl(len) * 0.6 else 0.005 * e.rate), .gain = stereo(fl(p.pan) * 0.01, amp * 0.5), .drum = true, .send = fl(p.send) * 0.01, .choke = choke });
 }
 pub fn transport(e: *Engine, playing: bool, bpm: f32, beats: ?f64) void {
     e.hostTempo = if (std.math.isFinite(bpm) and bpm > 0) clamp(bpm, 10, 999) else 0;
@@ -285,6 +365,10 @@ pub fn transport(e: *Engine, playing: bool, bpm: f32, beats: ?f64) void {
             const current: usize = @intFromFloat(@floor(target));
             if (current % 2 == 1 and target - @floor(target) < e.pct(.swing) * 0.66) e.step = current;
             e.harmony(current);
+            const cyc = if (e.on(.loop)) current % (16 * power(e.val(.length))) else current;
+            e.cv = fl(e.bank.pattern.cv[(cyc / clockDiv(e.val(.cv))) % 8]) * 0.01;
+            if (e.on(.stretch) and e.on(.fit) and !e.on(.freeze)) e.scan = @mod(target / fl(16 * power(e.val(.fit) - 1)), 1);
+            e.ticks = 0;
             for (e.voices[0..e.n]) |*voice| if (voice.wait > 0) {
                 voice.len = 0;
             };
@@ -296,7 +380,12 @@ pub fn clock(e: *Engine) void {
     const allow = !e.on(.host) or e.playing;
     e.tempo = if (e.on(.host) and e.hostTempo > 0) e.hostTempo else fl(e.val(.bpm));
     e.run = allow and e.on(.cloud);
-    const seq = allow and e.on(.beats);
+    const seq = allow;
+    if (!e.on(.beats) or e.on(.pad_mute)) {
+        for (e.voices[0..e.n]) |*v| if (v.sequenced and v.wait > 0) {
+            v.len = 0;
+        };
+    }
     if (seq != e.seq) {
         e.seq = seq;
         e.step = 0;
@@ -362,6 +451,8 @@ fn advance(e: *Engine) void {
     const want = pat.repeat[s] != 0;
     if (!e.manual and (want != e.repeat or (want and e.on(.retrigger)))) e.fx.engage(if (want) e.repeatLen() else 0);
     e.repeat = want;
+    e.lock = e.bank.extra.locks[s];
+    defer e.lock = .{};
     if (loop and e.run) {
         const grid = e.val(.grid);
         const stride = 4 / power(grid);
@@ -378,12 +469,14 @@ fn advance(e: *Engine) void {
             }
         }
     }
-    for (pat.pads, 0..) |p, i| {
+    e.sequencing = true;
+    defer e.sequencing = false;
+    if (e.on(.beats) and !e.on(.pad_mute)) for (pat.pads, 0..) |p, i| {
         const hit = p.steps[s];
         if (hit == 0) continue;
         const n = p.rat[s];
         for (0..n) |k| e.pad(i, if (k > 0) 0.6 else if (hit == 2) 1 else 0.7, @intFromFloat(fl(k) * dur / fl(n)), r);
-    }
+    };
     e.step += 1;
 }
 fn update(e: *Engine) void {
@@ -430,6 +523,11 @@ fn update(e: *Engine) void {
     };
     if (!e.on(.freeze)) e.freeze = e.mod[0];
     e.fx.tune(e.rate, e.amt(.cutoff, 6), e.pct(.time));
+    if (e.on(.division)) {
+        const div = e.val(.division) - 1;
+        const multiplier = ([_]f32{ 2.0 / 3.0, 1, 1.5 })[div % 3];
+        e.fx.delay = idxRate(@round(e.stepFrames() * fl(power(div / 3)) * multiplier));
+    }
     if (e.run and !e.on(.lock)) {
         const n = project.scales[e.val(.scale)].len;
         e.age += 32;
@@ -502,8 +600,8 @@ pub fn tick(e: *Engine) Pair {
         const x = v.tick();
         if (v.drum) {
             kit += x;
-            send += x * both(v.send);
-        } else cloud += x;
+            send += x * both(v.send * e.pct(.drums) * 0.5);
+        } else cloud += if (v.pad_cloud) x * both(e.pct(.drums) * 0.5) else x;
         i += 1;
     }
     const gate = if (e.seq and e.on(.vca)) e.env.value else 1;

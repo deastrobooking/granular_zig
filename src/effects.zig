@@ -41,7 +41,7 @@ pub fn deinit(f: *Fx) void {
     f.* = .{};
 }
 pub fn init(f: *Fx, rate: f32) !void {
-    const size: usize = @intFromFloat(@ceil(rate * 6));
+    const size: usize = @intFromFloat(@ceil(rate * 14));
     if (f.memory.len != size) {
         f.deinit();
         f.memory = try alloc.alloc(Pair, size);
@@ -49,7 +49,7 @@ pub fn init(f: *Fx, rate: f32) !void {
     @memset(f.memory, both(0));
     f.* = .{ .memory = f.memory, .delay_filter = 1 - @exp(-15080 / rate), .release = @exp(-8 / rate), .smooth = 1 - @exp(-200 / rate) };
     var start: usize = 0;
-    for ([_]*Line{ &f.echo, &f.loop, &f.room[0], &f.room[1], &f.room[2], &f.room[3] }, [_]f32{ 1.3, 4, 0.0311, 0.0377, 0.0437, 0.0531 }) |l, sec| {
+    for ([_]*Line{ &f.echo, &f.loop, &f.room[0], &f.room[1], &f.room[2], &f.room[3] }, [_]f32{ 9, 4, 0.0311, 0.0377, 0.0437, 0.0531 }) |l, sec| {
         const end = start + @as(usize, @intFromFloat(rate * sec));
         l.buf = f.memory[start..end];
         start = end;

@@ -3,6 +3,21 @@
 #include <clap/clap.h>
 #include <assert.h>
 #include <dlfcn.h>
+// Optional file argument exercises AppKit drop handling and the import confirmation.
+@interface DropInfo : NSObject
+@property(nonatomic,strong) NSPasteboard *draggingPasteboard;
+@end
+@implementation DropInfo
+- (NSPoint)draggingLocation {return NSMakePoint(100,100);}
+@end
+static void clickView(NSView *view, NSPoint local) {
+    if (!view.isFlipped) local.y = NSHeight(view.bounds) - local.y;
+    NSPoint pt = [view convertPoint:local toView:nil];
+    NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:pt
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:1 clickCount:1 pressure:1];
+    [view mouseDown:event];
+    [view mouseUp:event];
+}
 static void ignore(const clap_host_t *h) {}
 static const void *ext(const clap_host_t *h, const char *name) {return NULL;}
 static uint32_t size(const clap_input_events_t *list) {return 1;}
@@ -16,7 +31,7 @@ static const clap_event_header_t *get(const clap_input_events_t *list, uint32_t 
 static bool push(const clap_output_events_t *l,const clap_event_header_t *e) {return true;}
 int main(int argc, const char **argv) {
  @autoreleasepool {
-    assert(argc==2);
+    assert(argc==2 || argc==3);
     [NSApplication sharedApplication];
     void *lib=dlopen(argv[1],RTLD_LOCAL|RTLD_NOW);
     if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
@@ -32,6 +47,22 @@ int main(int argc, const char **argv) {
     for(int i=0;i<2;++i){
         assert(gui->create(p,win.api,false) && gui->set_parent(p,&win) && gui->show(p));
         assert(parent.subviews.count==1);
+        if (argc==3 && i==0) {
+            NSView *view=parent.subviews.firstObject;
+            DropInfo *drop=[DropInfo new];
+            drop.draggingPasteboard=[NSPasteboard pasteboardWithUniqueName];
+            NSURL *file=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]]];
+            assert([drop.draggingPasteboard writeObjects:@[file]]);
+            assert([view performDragOperation:(id<NSDraggingInfo>)drop]);
+            const clap_plugin_params_t *params=p->get_extension(p,CLAP_EXT_PARAMS);
+            double source=-1;
+            assert(params->get_value(p,5,&source) && source==0);
+            clickView(view,NSMakePoint(760,714));
+            assert(params->get_value(p,5,&source) && source==6);
+            clickView(view,NSMakePoint(560,714));
+            assert(params->get_value(p,5,&source) && source==0);
+            [drop.draggingPasteboard releaseGlobally];
+        }
         uint32_t w=1250,height=0;
         assert(gui->adjust_size(p,&w,&height) && gui->set_size(p,w,height));
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.08]];

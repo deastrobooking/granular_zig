@@ -81,18 +81,79 @@ pub const Pattern = extern struct {
         return true;
     }
 };
+// End is exclusive. A zero end selects the entire pad sample.
+// Source 0..5 references immutable factory PCM, 6 the retained pad sample.
+pub const Region = extern struct {
+    start: u32 = 0,
+    end: u32 = 0,
+    source: u8 = 6,
+    reverse: u8 = 0,
+    fade: u8 = 0,
+    protected: u8 = 0,
+};
+pub const Lock = extern struct {
+    mask: u8 = 0,
+    position: u8 = 0,
+    size: u8 = 60,
+    pitch: i8 = 0,
+    reverse: u8 = 0,
+};
+pub const Cuts = extern struct {
+    source: u32 = 7,
+    points: [17]u32 = @splat(0),
+};
+pub const Extras = extern struct {
+    cuts: Cuts = .{},
+    regions: [16]Region = @splat(.{}),
+    locks: [16]Lock = @splat(.{}),
+    pub fn valid(x: *const Extras) bool {
+        const cuts = &x.cuts;
+        if (cuts.source > 7 or cuts.points[0] != 0 or cuts.points[16] > 60 * 44100) return false;
+        if (cuts.source < 7) for (1..17) |i| {
+            if (cuts.points[i] <= cuts.points[i - 1]) return false;
+        };
+        for (x.regions) |r| if (r.source > 6 or r.protected > 1 or r.reverse > 1 or r.fade > 100 or r.end > 44100 * 60 or (if (r.end == 0) r.start != 0 else r.start >= r.end)) return false;
+        for (x.locks) |l| if (l.mask > 15 or l.position > 100 or l.size > 100 or @abs(l.pitch) > 24 or l.reverse > 1) return false;
+        return true;
+    }
+};
 pub const Patch = extern struct {
+    extra: Extras = .{},
     values: ctrl.Values = ctrl.defaults,
     pattern: Pattern = .{},
     pub fn valid(s: *const Patch) bool {
         for (s.values, ctrl.specs) |v, spec| if (v < spec.min or v > spec.max) return false;
-        return s.pattern.valid();
+        return s.pattern.valid() and s.extra.valid();
     }
 };
-pub const Bank = extern struct { patch: Patch = .{}, slots: [8]Patch = @splat(.{}), used: u32 = 0 };
+pub const Samples = [17]?*Sample;
+pub fn retain(samples: Samples) Samples {
+    for (samples) |sample| if (sample) |b| {
+        b.refs += 1;
+    };
+    return samples;
+}
+pub fn releaseAll(samples: *Samples) void {
+    for (samples) |*sample| {
+        if (sample.*) |b| b.release();
+        sample.* = null;
+    }
+}
+pub const Bank = struct {
+    slots: [8]Patch = @splat(.{}),
+    used: u32 = 0,
+    full: u32 = 0,
+    names: [8][24]u8 = @splat(@splat(0)),
+    audio: [8]Samples = @splat(@splat(null)),
+    pub fn clear(b: *Bank) void {
+        for (&b.audio) |*a| releaseAll(a);
+    }
+};
+
 pub const alloc = std.heap.page_allocator;
 pub const Sample = struct {
     refs: usize = 1,
+    trimmed: bool = false,
     pcm: []Pcm,
     name: [32]u8 = @splat(0),
     pub fn create(n: usize) !*Sample {
@@ -111,7 +172,28 @@ pub const Sample = struct {
 };
 pub const Snapshot = struct {
     pattern: Pattern = .{},
-    samples: [17]?*Sample = @splat(null),
+    extra: Extras = .{},
+    samples: Samples = @splat(null),
+    pub fn padFrames(s: *const Snapshot, i: usize) Frames {
+        const sound = s.pattern.pads[i].sound;
+        if (sound < 15) return factory[6 + sound];
+        if (sound == 15) return &.{};
+        const r = s.extra.regions[i];
+        const data: Frames = if (r.source < 6) factory[r.source] else (s.samples[i] orelse return &.{}).pcm;
+        if (r.end == 0) return data;
+        if (r.end > data.len or r.start >= r.end) return &.{};
+        return data[r.start..r.end];
+    }
+    pub fn assign(s: *Snapshot, i: usize, source: usize, start: usize, end: usize, choke: bool) void {
+        const old = s.extra.regions[i];
+        if (old.protected != 0 or start >= end or end > s.texture(source).len) return;
+        const b = if (source == 6) s.samples[16] else null;
+        if (b) |sample| sample.refs += 1;
+        s.replace(i, b);
+        s.pattern.pads[i].sound = if (choke) 17 else 16;
+        s.pattern.pads[i].decay = 100;
+        s.extra.regions[i] = .{ .source = @intCast(source), .start = @intCast(start), .end = @intCast(end), .fade = if (old.end == 0) 4 else old.fade, .reverse = old.reverse };
+    }
     pub fn replace(s: *Snapshot, i: usize, new: ?*Sample) void {
         if (s.samples[i]) |old| old.release();
         s.samples[i] = new;
@@ -135,9 +217,7 @@ pub const Exchange = struct {
         const slot = &x.slots[x.back];
         slot.clear();
         slot.* = s.*;
-        for (slot.samples) |sample| if (sample) |b| {
-            b.refs += 1;
-        };
+        _ = retain(slot.samples);
         x.back = x.middle.swap(x.back | 4, .acq_rel) & 3;
     }
     pub fn take(x: *Exchange) *const Snapshot {

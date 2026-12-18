@@ -32,9 +32,50 @@ pub const Instance = struct {
     edit: proj.Snapshot = .{},
     exchange: proj.Exchange = .{},
     bank: proj.Bank = .{},
+    history: @import("history.zig") = .{},
+    preview: Atomic(u64) = .init(0),
+    preview_step: Atomic(u8) = .init(16),
     pads: Atomic(u32) = .init(0),
     hold: Atomic(bool) = .init(false),
     recall: Atomic(bool) = .init(false),
+    pub fn clearSlot(self: *Instance, i: usize) void {
+        const mask = ~(@as(u32, 1) << @intCast(i));
+        self.bank.used &= mask;
+        self.bank.full &= mask;
+        self.bank.slots[i] = .{};
+        self.bank.names[i] = @splat(0);
+        proj.releaseAll(&self.bank.audio[i]);
+    }
+    pub fn storeSlot(self: *Instance, i: usize, full: bool) void {
+        self.clearSlot(i);
+        const mask = @as(u32, 1) << @intCast(i);
+        self.bank.used |= mask;
+        const patch = self.capture();
+        self.bank.slots[i] = patch;
+        if (full) {
+            self.bank.full |= mask;
+            self.bank.audio[i] = proj.retain(self.edit.samples);
+        }
+        const source: usize = @intCast(patch.values[@backingInt(controls.Id.source)]);
+        const name = if (source == 6 and self.edit.samples[16] != null) std.mem.sliceTo(&self.edit.samples[16].?.name, 0) else controls.specs[@backingInt(controls.Id.source)].labels.?[source];
+        const n = @min(name.len, 23);
+        @memcpy(self.bank.names[i][0..n], name[0..n]);
+    }
+    pub fn recallSlot(self: *Instance, i: usize) void {
+        const mask = @as(u32, 1) << @intCast(i);
+        if (self.bank.used & mask == 0) return;
+        var patch = self.bank.slots[i];
+        if (self.bank.full & mask != 0) {
+            self.edit.clear();
+            self.edit.samples = proj.retain(self.bank.audio[i]);
+        } else {
+            for ([_]controls.Id{ .source, .sample_root, .fine }) |id| patch.values[@backingInt(id)] = self.get(@backingInt(id));
+            patch.extra.regions = self.edit.extra.regions;
+            patch.extra.cuts = self.edit.extra.cuts;
+            for (&patch.pattern.pads, self.edit.pattern.pads) |*pad, current| pad.sound = current.sound;
+        }
+        self.restore(&patch);
+    }
     pub fn get(self: *Instance, id: usize) i32 {
         return self.values[id].load(.monotonic);
     }
@@ -70,11 +111,12 @@ pub const Instance = struct {
         }
     }
     pub fn capture(self: *Instance) proj.Patch {
-        return .{ .values = self.snapshot(), .pattern = self.edit.pattern };
+        return .{ .values = self.snapshot(), .pattern = self.edit.pattern, .extra = self.edit.extra };
     }
     pub fn restore(self: *Instance, patch: *const proj.Patch) void {
         self.changes.invalidate();
         self.edit.pattern = patch.pattern;
+        self.edit.extra = patch.extra;
         for (patch.values, 0..) |v, i| self.values[i].store(v, .monotonic);
         self.exchange.publish(&self.edit);
         self.recall.store(true, .release);
@@ -89,7 +131,7 @@ pub const Instance = struct {
         switch (h.kind) {
             0, 1, 2 => if (h.size >= @sizeOf(c.Note)) {
                 const n: *const c.Note = @ptrCast(@alignCast(h));
-                if (n.key >= 0 and n.key < 128) e.note(n.channel, @intCast(n.key), if (h.kind == 0) @floatCast(n.velocity) else 0, n.id) else if (n.key == -1 and h.kind != 0) for (0..128) |i| e.note(n.channel, i, 0, n.id);
+                if (h.kind != 0) e.release(n.channel, n.key, n.id, h.kind == 2) else if (n.key >= 0 and n.key < 128) e.note(n.channel, @intCast(n.key), @floatCast(n.velocity), n.id);
             },
             5 => if (h.size >= @sizeOf(c.ParamValue)) {
                 const v: *const c.ParamValue = @ptrCast(@alignCast(h));
@@ -106,8 +148,7 @@ pub const Instance = struct {
                 switch (d[0] & 0xf0) {
                     0x80, 0x90 => e.note(d[0] & 15, d[1], if (d[0] & 0xf0 == 0x90) @as(f32, @floatFromInt(d[2])) / 127 else 0, -1),
                     0xb0 => if (d[1] == 123 or d[1] == 120) {
-                        for (0..128) |k| e.note(0, k, 0, -1);
-                        if (d[1] == 120) e.n = 0;
+                        e.release(d[0] & 15, -1, -1, d[1] == 120);
                     },
                     else => {},
                 }
@@ -130,6 +171,14 @@ pub const Instance = struct {
             const pressed = self.pads.swap(0, .acq_rel);
             for (0..16) |i| if (pressed & (@as(u32, 1) << @intCast(i)) != 0) e.pad(i, 1, 0, &e.rng);
             if (pressed & 65536 != 0) e.burst();
+            const step = self.preview_step.swap(16, .acq_rel);
+            if (step < 16) {
+                e.lock = e.bank.extra.locks[step];
+                e.burst();
+                e.lock = .{};
+            }
+            const range = self.preview.swap(0, .acq_rel);
+            if (range != 0) e.audition(@intCast(range >> 32), @truncate(range));
             e.hold(self.hold.load(.monotonic));
         }
         var cursor: usize = 0;
@@ -158,7 +207,7 @@ pub const descriptor = c.Descriptor{
     .id = "com.deastrobooking.grain",
     .name = "Grain",
     .vendor = "ECOSYSTEM",
-    .version = "0.1.0",
+    .version = "0.2.0",
     .description = "Granular cloud synth and beats",
     .features = &.{ "instrument", "synthesizer", "sampler", "stereo", null },
 };
@@ -227,6 +276,8 @@ fn destroy(p: *const c.Plugin) callconv(.c) void {
     if (mac) cocoa.gui.destroy(p);
     const self = instance(p);
     self.engine.fx.deinit();
+    self.history.clear();
+    self.bank.clear();
     self.edit.clear();
     for (&self.exchange.slots) |*slot| slot.clear();
     proj.alloc.destroy(self);
@@ -287,56 +338,9 @@ fn flush(p: *const c.Plugin, input: *const c.Input, out: *const c.Output) callco
         }
     }
 }
-fn write(out: *const c.OutStream, bytes: []const u8) bool {
-    var rest = bytes;
-    while (rest.len > 0) {
-        const n = out.write(out, rest.ptr, rest.len);
-        if (n <= 0 or n > rest.len) return false;
-        rest = rest[@intCast(n)..];
-    }
-    return true;
-}
-fn read(in: *const c.InStream, bytes: []u8) bool {
-    var rest = bytes;
-    while (rest.len > 0) {
-        const n = in.read(in, rest.ptr, rest.len);
-        if (n <= 0 or n > rest.len) return false;
-        rest = rest[@intCast(n)..];
-    }
-    return true;
-}
-const magic = "GRAIN001";
 pub fn save(p: *const c.Plugin, out: *const c.OutStream) callconv(.c) bool {
-    const self = instance(p);
-    self.bank.patch = self.capture();
-    if (!write(out, magic) or !write(out, std.mem.asBytes(&self.bank))) return false;
-    for (self.edit.samples) |sample| {
-        const n: u32 = if (sample) |b| @intCast(b.pcm.len) else 0;
-        if (!write(out, std.mem.asBytes(&n))) return false;
-        if (sample) |b| if (!write(out, &b.name) or !write(out, std.mem.sliceAsBytes(b.pcm))) return false;
-    }
-    return true;
+    return @import("state.zig").save(instance(p), out);
 }
 pub fn load(p: *const c.Plugin, in: *const c.InStream) callconv(.c) bool {
-    var header: [magic.len]u8 = undefined;
-    var bank: proj.Bank = undefined;
-    if (!read(in, &header) or !std.mem.eql(u8, &header, magic) or !read(in, std.mem.asBytes(&bank)) or !bank.patch.valid()) return false;
-    for (&bank.slots) |*slot| if (!slot.valid()) return false;
-    var tmp = proj.Snapshot{};
-    defer tmp.clear();
-    for (&tmp.samples, 0..) |*sample, i| {
-        var n: u32 = undefined;
-        if (!read(in, std.mem.asBytes(&n)) or n > @as(u32, if (i == 16) 60 else 15) * 44100) return false;
-        if (n == 0) continue;
-        const b = proj.Sample.create(n) catch return false;
-        sample.* = b;
-        if (!read(in, &b.name) or !read(in, std.mem.sliceAsBytes(b.pcm))) return false;
-    }
-    const self = instance(p);
-    self.edit.clear();
-    self.edit = tmp;
-    tmp.samples = @splat(null);
-    self.bank = bank;
-    self.restore(&bank.patch);
-    return true;
+    return @import("state.zig").load(instance(p), in);
 }

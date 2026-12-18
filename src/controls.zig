@@ -90,6 +90,12 @@ const entries = .{
     .delay = pct("Delay", 30),
     .time = pct("Delay time", 45),
     .echo = pct("Feedback", 45),
+    .pad_mute = toggle("Mute sequence", 0),
+    .sample_root = range("Sample root", 0, 127, 60),
+    .fine = range("Fine cents", -100, 100, 0),
+    .window = choice("Window", &.{ "Smooth", "Linear", "Cosine" }, 0),
+    .quantize = choice("Scatter to", &.{ "Free", "Scale", "Chord" }, 0),
+    .division = choice("Delay sync", &.{ "Free", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D" }, 0),
 };
 pub const Id = std.meta.FieldEnum(@TypeOf(entries));
 pub const specs = blk: {

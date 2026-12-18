@@ -5,6 +5,10 @@ const c = @import("clap.zig");
 const engine = @import("plugin.zig");
 const controls = @import("controls.zig");
 const Obj = v.Object;
+pub const panic_base: u32 = 0x10000;
+pub fn isPanic(id: u32) bool {
+    return id >= panic_base and id < panic_base + 32;
+}
 
 fn fixed(beats: f64) ?i64 {
     if (!std.math.isFinite(beats) or @abs(beats) >= 4294967296.0) return null;
@@ -62,7 +66,8 @@ const Cursor = struct {
     }
 };
 const Input = struct {
-    cursors: [controls.specs.len]Cursor = undefined,
+    midi: c.Midi = undefined,
+    cursors: [controls.specs.len + 32]Cursor = undefined,
     len: usize = 0,
     remaining: u32 = 0,
     current: c.ParamValue = undefined,
@@ -88,7 +93,7 @@ const Input = struct {
             if (self.list.?.call(4, fn (*Obj, i32, *v.Event) callconv(.c) i32)(self.list.?, i, &e) != v.ok) return;
             if (e.kind > 1 or e.bus != 0 or e.offset < 0 or e.offset >= self.frames) continue;
             const pitch = if (e.kind == 0) e.data.on.pitch else e.data.off.pitch;
-            if (pitch < 0 or pitch > 127) continue;
+            if (pitch < 0 and !(e.kind == 1 and pitch == -1 and e.data.off.id >= 0) or pitch > 127) continue;
             self.key = .{ .channel = if (e.kind == 0) e.data.on.channel else e.data.off.channel, .key = pitch, .velocity = if (e.kind == 0) e.data.on.velocity else 0, .id = if (e.kind == 0) e.data.on.id else e.data.off.id };
             self.key.?.header.kind = e.kind;
             self.key.?.header.time = @intCast(e.offset);
@@ -101,7 +106,7 @@ const Input = struct {
             if (self.len == self.cursors.len) break;
             const q = changes.call(4, fn (*Obj, i32) callconv(.c) ?*Obj)(changes, @intCast(i)) orelse continue;
             const id = q.call(3, fn (*Obj) callconv(.c) u32)(q);
-            if (id >= controls.specs.len) continue;
+            if (id >= controls.specs.len and !isPanic(id)) continue;
             const n = q.call(4, fn (*Obj) callconv(.c) i32)(q);
             const cursor = &self.cursors[self.len];
             cursor.* = .{ .queue = q, .count = n, .point = .{ .id = id, .value = 0 } };
@@ -137,6 +142,12 @@ const Input = struct {
         if (!cursor.advance(self.frames)) {
             self.len -= 1;
             self.cursors[first] = self.cursors[self.len];
+        }
+        if (isPanic(self.current.id)) {
+            const slot = self.current.id - panic_base;
+            self.midi = .{ .data = .{ @intCast(0xb0 + slot % 16), if (slot < 16) 123 else 120, 0 } };
+            self.midi.header.time = self.current.header.time;
+            return &self.midi.header;
         }
         return &self.current.header;
     }

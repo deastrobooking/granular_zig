@@ -30,6 +30,7 @@ pub fn matches(a: *const Id, comptime hex: *const [32:0]u8) bool {
 pub const unknown = "0000000000000000C000000000000046";
 pub const factory = "7A4D811C52114A1FAED9D2EE0B43BF9F";
 pub const factory2 = "0007B650F24B4C0BA464EDB9F00B2ABB";
+pub const midi_mapping = "DF0FF9F749B74669B63AB7327ADBF5E5";
 pub const base = "22888DDB156E45AE8358B34808190625";
 pub const component = "E831FF31F2D54301928EBBEE25697802";
 pub const processor = "42043F99B7DA453CA569E79D9AAEC33D";

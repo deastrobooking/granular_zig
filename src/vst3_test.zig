@@ -117,3 +117,41 @@ test "VST3 plays into 64-bit buffers and applies sample-offset bypass" {
     try equal(0.75, h.param(@backingInt(Id.master)));
     try equal(1, h.param(@backingInt(Id.bypass)));
 }
+
+test "VST3 overlapped notes survive release of newer ID and channel panic" {
+    const Keys = struct {
+        const vt = v.table(.{ unused, unused, unused, count, get });
+        obj: Obj = .{ .vt = &vt },
+        fn count(_: *Obj) callconv(.c) i32 {
+            return 3;
+        }
+        fn get(_: *Obj, i: i32, out: *v.Event) callconv(.c) i32 {
+            if (i == 2) out.* = .{ .offset = 100, .ppq = 0, .kind = 1, .data = .{ .off = .{ .pitch = 60, .channel = 1, .id = 102, .velocity = 0 } } } else out.* = .{ .offset = i * 8, .ppq = 0, .kind = 0, .data = .{ .on = .{ .pitch = 60, .channel = @intCast(i), .id = 101 + i, .velocity = 1 } } };
+            return v.ok;
+        }
+    };
+    const h = try Host.init();
+    defer h.close();
+    const map = h.controller.query(v.midi_mapping).?;
+    defer map.release();
+    const assign = map.call(3, fn (*Obj, i32, i16, i16, *u32) callconv(.c) i32);
+    var ch1: u32 = undefined;
+    var ch0: u32 = undefined;
+    try equal(v.ok, assign(map, 0, 1, 120, &ch1));
+    try equal(v.ok, assign(map, 0, 0, 123, &ch0));
+    try expect(ch1 != ch0);
+    var changes = Changes{ .queues = .{ .{ .id = ch1, .offset = 512, .value = 0 }, .{ .id = ch0, .offset = 24000, .value = 0 } } };
+    var notes = Keys{};
+    var left: [48000]f64 = undefined;
+    var right: [48000]f64 = undefined;
+    var buffers = [_]?[*]u8{ @ptrCast(&left), @ptrCast(&right) };
+    var bus = v.Audio{ .channels = 2, .buffers = &buffers, .silence = 0 };
+    var data = v.Process{ .frames = left.len, .precision = 1, .output_count = 1, .outputs = @ptrCast(&bus), .input_events = &notes.obj, .changes = &changes.obj };
+    const Id = @import("controls.zig").Id;
+    for ([_]Id{ .delay, .reverb }) |id| try equal(v.ok, h.controller.call(15, fn (*Obj, u32, f64) callconv(.c) i32)(h.controller, @backingInt(id), 0));
+    try h.run(&data);
+    var peak: f64 = 0;
+    for (left[16000..24000]) |x| peak = @max(peak, @abs(x));
+    try expect(peak > 0.01);
+    for (left[35000..]) |x| try expect(@abs(x) < 0.00001);
+}

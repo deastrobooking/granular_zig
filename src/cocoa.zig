@@ -75,6 +75,8 @@ fn viewClass() ?Obj {
         if (!class_addMethod(class, sel("drawRect:"), @ptrCast(&drawRect), "v@:{CGRect={CGPoint=dd}{CGSize=dd}}") or
             !class_addMethod(class, sel("acceptsFirstResponder"), @ptrCast(&acceptFocus), "B@:") or
             !class_addMethod(class, sel("resignFirstResponder"), @ptrCast(&resignFocus), "B@:") or
+            !class_addMethod(class, sel("draggingEntered:"), @ptrCast(&dragEnter), "Q@:@") or
+            !class_addMethod(class, sel("performDragOperation:"), @ptrCast(&drop), "B@:@") or
             !class_addMethod(class, sel("acceptsFirstMouse:"), @ptrCast(&firstMouse), "B@:@"))
         {
             objc_disposeClassPair(class);
@@ -163,6 +165,42 @@ fn location(obj: Obj, event: Obj) Point {
     const scaling = Screen.width / size.w;
     return .{ .x = @floor(pt.x * scaling), .y = @floor(pt.y * scaling) };
 }
+extern const NSPasteboardTypeFileURL: Obj;
+fn dragEnter(_: Obj, _: Obj, _: Obj) callconv(.c) usize {
+    return 1;
+}
+fn drop(obj: Obj, _: Obj, sender: Obj) callconv(.c) bool {
+    const v = View.from(obj) orelse return false;
+    const read: *const fn (Obj, Obj, Obj) callconv(.c) ?Obj = @ptrCast(&objc_msgSend);
+    const string = read(object(sender, "draggingPasteboard"), sel("stringForType:"), NSPasteboardTypeFileURL) orelse return false;
+    const url = read(objc_getClass("NSURL"), sel("URLWithString:"), string) orelse return false;
+    const isFile: *const fn (Obj, Obj) callconv(.c) bool = @ptrCast(&objc_msgSend);
+    if (!isFile(url, sel("isFileURL"))) return false;
+    const get: *const fn (Obj, Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
+    const convert: *const fn (Obj, Obj, Point, ?Obj) callconv(.c) Point = @ptrCast(&objc_msgSend);
+    const flipped: *const fn (Obj, Obj) callconv(.c) bool = @ptrCast(&objc_msgSend);
+    const pt = convert(obj, sel("convertPoint:fromView:"), get(sender, sel("draggingLocation")), null);
+    const x = pt.x * Screen.width / v.size.w;
+    const y = (if (flipped(obj, sel("isFlipped"))) pt.y else v.size.h - pt.y) * Screen.height / v.size.h;
+    var dest: usize = 16;
+    if (v.editor.tab == 1 and x >= 20 and x < 384 and y >= 355 and y < 539) {
+        const row: usize = @intFromFloat((y - 355) / 46);
+        dest = (3 - row) * 4 + @as(usize, @intFromFloat((x - 20) / 91));
+    }
+    return stage(v, url, dest);
+}
+fn stage(v: *View, url: Obj, i: usize) bool {
+    const sample = decode(url, i == 16) catch {
+        v.editor.message = "Could not decode file";
+        return false;
+    };
+    if (v.editor.pending) |old| old.release();
+    v.editor.rename = null;
+    v.editor.pending = sample;
+    v.editor.destination = i;
+    v.paint();
+    return true;
+}
 fn down(obj: Obj, _: Obj, event: Obj) callconv(.c) void {
     click(obj, event, false);
 }
@@ -185,11 +223,7 @@ fn click(obj: Obj, event: Obj, right: bool) void {
         if (run(panel, sel("runModal")) == 1) {
             const url = object(panel, "URL");
             const current = View.from(obj) orelse return;
-            const sample = decode(url, i == 16) catch {
-                current.editor.message = "Could not decode file";
-                return;
-            };
-            current.editor.loaded(instance(current.plugin), i, sample);
+            _ = stage(current, url, i);
         }
     }
     if (View.from(obj)) |cur| cur.paint();
@@ -226,6 +260,14 @@ fn keyboard(obj: Obj, event: Obj, pressed: bool) void {
     const key = code(event, sel("keyCode"));
     const mods = flags(event, sel("modifierFlags"));
 
+    if (v.editor.rename != null and mods & 0x1c0000 == 0) {
+        if (pressed) {
+            const str: *const fn (Obj, Obj) callconv(.c) c.String = @ptrCast(&objc_msgSend);
+            const text = std.mem.span(str(object(event, "charactersIgnoringModifiers"), sel("UTF8String")));
+            if (text.len == 1) v.editor.typeName(instance(v.plugin), text[0]);
+        }
+        return;
+    }
     if (mods & 0x1c0000 == 0) {
         if (pressed and repeats(event, sel("isARepeat"))) return;
         if (v.editor.key(instance(v.plugin), key, pressed)) return;
@@ -252,6 +294,8 @@ fn create(p: *const c.Plugin, api: ?c.String, floating: bool) callconv(.c) bool 
     };
     v.* = .{ .plugin = p, .image_view = obj, .size = size };
     objc_setAssociatedObject(obj, @ptrCast(&view_class), v, 0); // Non-owning. The plugin owns the allocation.
+    const array: *const fn (Obj, Obj, Obj) callconv(.c) Obj = @ptrCast(&objc_msgSend);
+    set(obj, "registerForDraggedTypes:", array(objc_getClass("NSArray"), sel("arrayWithObject:"), NSPasteboardTypeFileURL));
     hidden(obj, true);
     instance(p).view = v;
     return true;
@@ -264,6 +308,7 @@ fn destroy(p: *const c.Plugin) callconv(.c) void {
     send(v.image_view, "removeFromSuperview");
     set(v.image_view, "setImage:", null);
     send(v.image_view, "release");
+    if (v.editor.pending) |sample| sample.release();
     std.heap.page_allocator.destroy(v);
 }
 fn parent(p: *const c.Plugin, window: *const c.Window) callconv(.c) bool {
@@ -364,19 +409,20 @@ fn decode(url: Obj, source: bool) !*project.Sample {
     defer _ = ExtAudioFileDispose(file);
     if (ExtAudioFileSetProperty(file, 0x63666d74, @sizeOf(Format), &.{}) != 0) return error.Format;
     const max: usize = 44100 * @as(usize, if (source) 60 else 15);
-    const temp = try project.alloc.alloc(project.Pcm, max);
+    const temp = try project.alloc.alloc(project.Pcm, max + 1);
     defer project.alloc.free(temp);
     var n: usize = 0;
-    while (n < max) {
-        var count: u32 = @intCast(@min(16384, max - n));
+    while (n <= max) {
+        var count: u32 = @intCast(@min(16384, max + 1 - n));
         var list = Buffers{ .buffer = .{ .bytes = count * 4, .data = &temp[n] } };
         if (ExtAudioFileRead(file, &count, &list) != 0) return error.Decode;
         if (count == 0) break;
         n += count;
     }
     if (n < 2) return error.Empty;
-    const sample = try project.Sample.create(n);
-    @memcpy(sample.pcm, temp[0..n]);
+    const sample = try project.Sample.create(@min(n, max));
+    sample.trimmed = n > max;
+    @memcpy(sample.pcm, temp[0..sample.pcm.len]);
     const str: *const fn (Obj, Obj) callconv(.c) c.String = @ptrCast(&objc_msgSend);
     const name = std.mem.span(str(object(url, "lastPathComponent"), sel("UTF8String")));
     const len = @min(name.len, sample.name.len);

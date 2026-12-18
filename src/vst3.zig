@@ -90,6 +90,7 @@ const Instance = struct {
     controller: Handle,
     processor: Handle,
     requirements: Handle,
+    midi: Handle,
     refs: std.atomic.Value(u32) = .init(1),
     host: c.Host,
     plugin: *const c.Plugin = undefined,
@@ -120,6 +121,7 @@ fn create(_: *Obj, cls: *const Id, iid: *const Id, out: *?*Obj) callconv(.c) R {
         .component = .init(inst, &component_table),
         .processor = .init(inst, &processor_table),
         .controller = .init(inst, &controller_table),
+        .midi = .init(inst, &midi_table),
         .requirements = .init(inst, &requirements_table),
         .host = .{ .name = "VST3", .vendor = "", .url = "", .host_version = "", .data = inst, .get_extension = extension, .request_restart = ignore, .request_process = flush, .request_callback = ignore },
     };
@@ -140,6 +142,8 @@ fn query(obj: *Obj, iid: *const Id, out: *?*Obj) callconv(.c) R {
         out.* = &inst.processor.obj;
     } else if (v.matches(iid, v.controller)) {
         out.* = &inst.controller.obj;
+    } else if (v.matches(iid, v.midi_mapping)) {
+        out.* = &inst.midi.obj;
     } else if (v.matches(iid, v.requirements)) {
         out.* = &inst.requirements.obj;
     } else return v.unsupported;
@@ -282,11 +286,28 @@ fn componentState(_: *Obj, _: ?*Obj) callconv(.c) R {
 fn noControllerState(_: *Obj, _: ?*Obj) callconv(.c) R {
     return v.not_implemented;
 }
+// VST3 hosts deliver MIDI controllers through parameter queues. These
+// momentary messages have no persistent or automatable instrument value.
+const midi_table = v.table(.{ query, retain, release, mapping });
+fn mapping(_: *Obj, bus: i32, channel: i16, cc: i16, out: *u32) callconv(.c) R {
+    if (bus != 0 or channel < 0 or channel > 15 or (cc != 120 and cc != 123)) return v.no;
+    out.* = audio.panic_base + @as(u32, @intCast(channel)) + @as(u32, if (cc == 120) 16 else 0);
+    return v.ok;
+}
 fn parameterCount(_: *Obj) callconv(.c) i32 {
-    return controls.specs.len;
+    return controls.specs.len + 32;
 }
 fn parameterInfo(_: *Obj, index: i32, info: *v.Parameter) callconv(.c) R {
-    if (index < 0 or index >= controls.specs.len) return v.invalid;
+    if (index < 0 or index >= controls.specs.len + 32) return v.invalid;
+    if (index >= controls.specs.len) {
+        const slot: u32 = @intCast(index - @as(i32, controls.specs.len));
+        info.* = .{ .id = audio.panic_base + slot, .steps = 0, .initial = 0, .flags = 18 };
+        var buf: [32]u8 = undefined;
+        const name = std.fmt.bufPrint(&buf, "All {s} Off {d}", .{ if (slot < 16) @as([]const u8, "Notes") else "Sounds", 1 + slot % 16 }) catch unreachable;
+        v.wide(&info.title, name);
+        v.wide(&info.short, name);
+        return v.ok;
+    }
     const id: u32 = @intCast(index);
     const spec = controls.specs[id];
     info.* = .{ .id = id, .steps = spec.max - spec.min, .initial = audio.normalized(id, @floatFromInt(spec.initial)) };
@@ -299,6 +320,10 @@ fn parameterInfo(_: *Obj, index: i32, info: *v.Parameter) callconv(.c) R {
 fn parameterText(obj: *Obj, id: u32, value: f64, out: *v.Wide) callconv(.c) R {
     if (!std.math.isFinite(value)) return v.invalid;
     var buf: [128]u8 = undefined;
+    if (audio.isPanic(id)) {
+        v.wide(out, "0");
+        return v.ok;
+    }
     if (!controls.format(Instance.get(obj).plugin, id, audio.plain(id, value), &buf, buf.len)) return v.invalid;
     v.wide(out, std.mem.sliceTo(&buf, 0));
     return v.ok;
@@ -328,6 +353,7 @@ fn getNormalized(obj: *Obj, id: u32) callconv(.c) f64 {
     return audio.normalized(id, @floatFromInt(engine.instance(Instance.get(obj).plugin).get(id)));
 }
 fn setNormalized(obj: *Obj, id: u32, value: f64) callconv(.c) R {
+    if (audio.isPanic(id)) return v.ok;
     if (id >= controls.specs.len or !std.math.isFinite(value)) return v.invalid;
     const event = c.ParamValue{ .id = id, .value = audio.plain(id, value) };
     engine.instance(Instance.get(obj).plugin).put(id, event.value);
